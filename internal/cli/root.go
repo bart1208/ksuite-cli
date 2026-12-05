@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/bart1208/ksuite-cli/internal/api"
 	"github.com/bart1208/ksuite-cli/internal/config"
@@ -42,10 +43,9 @@ type App struct {
 func NewApp() *App {
 	return &App{
 		Out: os.Stdout, Err: os.Stderr, In: os.Stdin,
-		IsTTY: func() bool {
-			info, err := os.Stdin.Stat()
-			return err == nil && info.Mode()&os.ModeCharDevice != 0
-		},
+		// A real terminal, not just a character device: /dev/null is one too, and agents
+		// run commands with stdin from /dev/null.
+		IsTTY:     func() bool { return term.IsTerminal(int(os.Stdin.Fd())) },
 		Now:       time.Now,
 		NewClient: api.New,
 	}
