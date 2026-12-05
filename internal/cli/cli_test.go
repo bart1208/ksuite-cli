@@ -13,6 +13,7 @@ import (
 	"github.com/bart1208/ksuite-cli/internal/api"
 	"github.com/bart1208/ksuite-cli/internal/config"
 	"github.com/bart1208/ksuite-cli/internal/fakeapi"
+	"github.com/bart1208/ksuite-cli/internal/policy"
 )
 
 type harness struct {
@@ -25,7 +26,8 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	h := &harness{f: fakeapi.New(t), in: strings.NewReader(""),
-		settings: &config.Settings{Path: "/test/config.toml", AllowSend: true}}
+		settings: &config.Settings{Path: "/test/config.toml", DriveID: "99",
+			Policy: policy.Policy{Level: policy.Send, Source: "/test/config.toml"}}}
 	t.Setenv("KSUITE_TOKEN", "test-token")
 	t.Setenv("INFOMANIAK_TOKEN", "")
 	h.f.WithMailbox()
@@ -49,15 +51,15 @@ func (h *harness) withDraft() {
 	h.f.On("PUT "+draftPath+"/d1", map[string]any{})
 }
 
-func TestSendRefusedByPolicy(t *testing.T) {
+func TestSendRefusedBelowLevelSend(t *testing.T) {
 	h := newHarness(t)
 	h.withDraft()
-	h.settings.AllowSend = false
-	if code := h.run("mail", "send", "d1"); code == 0 {
-		t.Fatal("send must fail when [policy] send = false")
+	h.settings.Policy.Level = policy.Organize
+	if code := h.run("mail", "send", "d1"); code != ExitBlocked {
+		t.Fatalf("send must be blocked at level organize, exit %d", code)
 	}
-	if !strings.Contains(h.err.String(), "disabled") || len(h.f.Find("PUT")) > 0 {
-		t.Fatalf("stderr %q, PUT calls %d", h.err.String(), len(h.f.Find("PUT")))
+	if !strings.Contains(h.err.String(), "needs level send (current: organize") || len(h.f.Find("draft")) > 0 {
+		t.Fatalf("stderr %q, draft calls %d", h.err.String(), len(h.f.Find("draft")))
 	}
 }
 
@@ -96,11 +98,15 @@ func TestSendWithoutTerminalSendsAndReports(t *testing.T) {
 
 func TestInviteRefusedByPolicy(t *testing.T) {
 	h := newHarness(t)
-	h.settings.AllowSend = false
+	h.settings.Policy.Level = policy.Organize
 	h.f.On("GET /api/1/calendar/pim/event/42", map[string]any{"id": 42, "title": "Call",
 		"start": "2026-12-20T10:00:00+01:00", "end": "2026-12-20T11:00:00+01:00"})
-	if code := h.run("cal", "invite", "42", "ann@example.ch"); code == 0 || len(h.f.Find("PUT")) > 0 {
-		t.Fatal("invite must be blocked by the send policy")
+	if code := h.run("cal", "invite", "42", "ann@example.ch"); code != ExitBlocked || len(h.f.Find("PUT")) > 0 {
+		t.Fatal("invite must be blocked below level send")
+	}
+	h.settings.Policy = policy.Policy{Level: policy.Send, Source: "test", SendTo: []string{"*@example.ch"}}
+	if code := h.run("cal", "invite", "42", "ann@example.ch", "eve@evil.test"); code != ExitBlocked || len(h.f.Find("PUT")) > 0 {
+		t.Fatalf("invite must respect send_to: exit %d, %q", code, h.err.String())
 	}
 }
 
@@ -189,7 +195,7 @@ func TestHTMLToText(t *testing.T) {
 func TestTokenResolutionOrder(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.toml")
-	if err := os.WriteFile(path, []byte("token_command = \"echo from-command\"\ntoken = \"from-file\"\n[policy]\nsend = false\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("token_command = \"echo from-command\"\ntoken = \"from-file\"\n[policy]\nlevel = \"draft\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("KSUITE_TOKEN", "")
@@ -198,8 +204,8 @@ func TestTokenResolutionOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.AllowSend {
-		t.Error("[policy] send = false not applied")
+	if s.Policy.Level != policy.Draft || s.Policy.Source != path {
+		t.Errorf("[policy] level not applied: %+v", s.Policy)
 	}
 	if tok, _ := s.ResolveToken(); tok != "from-command" {
 		t.Errorf("token_command must win over token, got %q", tok)

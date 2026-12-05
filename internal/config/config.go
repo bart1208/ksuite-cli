@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/bart1208/ksuite-cli/internal/policy"
 )
 
 // TokenVars are read in order; INFOMANIAK_TOKEN is accepted because other tools use that name.
@@ -28,8 +30,10 @@ type Settings struct {
 	Mailbox      string
 	DriveID      string
 	Timezone     string
-	AllowSend    bool
-	Warnings     []string
+	Policy       policy.Policy
+	// LogPath, if set, is the action log: one JSON line per change ksuite makes or refuses.
+	LogPath  string
+	Warnings []string
 }
 
 type fileFormat struct {
@@ -39,7 +43,9 @@ type fileFormat struct {
 	DriveID      any    `toml:"drive_id"`
 	Timezone     string `toml:"timezone"`
 	Policy       struct {
-		Send *bool `toml:"send"`
+		Level  string   `toml:"level"`
+		SendTo []string `toml:"send_to"`
+		Log    string   `toml:"log"`
 	} `toml:"policy"`
 }
 
@@ -65,22 +71,40 @@ func Path() string {
 
 // Load reads the config file if it exists, then applies environment overrides.
 func Load(path string) (*Settings, error) {
-	s := &Settings{Path: path, AllowSend: true}
+	s := &Settings{Path: path, Policy: policy.Policy{Level: policy.Default, Source: "default"}}
 	data, err := os.ReadFile(path)
 	switch {
 	case err == nil:
 		var f fileFormat
-		if _, err := toml.Decode(string(data), &f); err != nil {
+		meta, err := toml.Decode(string(data), &f)
+		if err != nil {
 			return nil, fmt.Errorf("cannot read %s: %w", path, err)
+		}
+		// A misspelt policy key must not silently leave the default level in place.
+		if undecoded := meta.Undecoded(); len(undecoded) > 0 {
+			key := undecoded[0].String()
+			if key == "policy.send" {
+				return nil, fmt.Errorf("%s: [policy] send was replaced by level: use level = \"organize\" (no sending) or \"send\"", path)
+			}
+			return nil, fmt.Errorf("%s: unknown setting %q", path, key)
 		}
 		s.Loaded = true
 		s.TokenCommand, s.Token, s.Mailbox, s.Timezone = f.TokenCommand, f.Token, f.Mailbox, f.Timezone
 		if f.DriveID != nil {
 			s.DriveID = fmt.Sprint(f.DriveID)
 		}
-		if f.Policy.Send != nil {
-			s.AllowSend = *f.Policy.Send
+		if f.Policy.Level != "" {
+			l, err := policy.Parse(f.Policy.Level)
+			if err != nil {
+				return nil, fmt.Errorf("%s: [policy] %w", path, err)
+			}
+			s.Policy.Level, s.Policy.Source = l, path
 		}
+		if err := policy.ValidatePatterns(f.Policy.SendTo); err != nil {
+			return nil, fmt.Errorf("%s: [policy] %w", path, err)
+		}
+		s.Policy.SendTo = f.Policy.SendTo
+		s.LogPath = expandHome(f.Policy.Log)
 		if s.Token != "" && runtime.GOOS != "windows" {
 			if info, err := os.Stat(path); err == nil && info.Mode().Perm()&0o077 != 0 {
 				s.Warnings = append(s.Warnings, path+" holds a token and is readable by others: chmod 600 it")
@@ -99,7 +123,21 @@ func Load(path string) (*Settings, error) {
 	if v := os.Getenv("KSUITE_TZ"); v != "" {
 		s.Timezone = v
 	}
+	if v := os.Getenv("KSUITE_LEVEL"); v != "" {
+		if err := s.Policy.Lower(v, "KSUITE_LEVEL"); err != nil {
+			return nil, err
+		}
+	}
 	return s, nil
+}
+
+func expandHome(p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, p[1:])
+		}
+	}
+	return p
 }
 
 // ResolveToken returns the API token: environment variable, then token_command, then token.

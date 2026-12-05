@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/bart1208/ksuite-cli/internal/api"
+	"github.com/bart1208/ksuite-cli/internal/policy"
 )
 
 type fileRow struct {
@@ -72,10 +73,17 @@ func driveCmd(a *App) *cobra.Command {
 		Use:   "drive",
 		Short: "kDrive: files and folders",
 		Long: `kDrive files and folders. PATH starts at the kDrive root ("Private/Taxes/2026.pdf");
-every command also takes the numeric id printed by ls. Deletes go to the kDrive trash.`,
+every command also takes the numeric id printed by ls. trash moves to the kDrive trash;
+permanent deletion (delete, empty-trash) and share links need level full.`,
 	}
-	drive.AddCommand(lsCmd(a), infoCmd(a), driveSearchCmd(a), getCmd(a), putCmd(a), mkdirCmd(a), mvCmd(a), renameCmd(a),
-		driveTrashCmd(a), trashedCmd(a), restoreCmd(a))
+	drive.AddCommand(
+		need(policy.Read, lsCmd(a)), need(policy.Read, infoCmd(a)), need(policy.Read, driveSearchCmd(a)),
+		need(policy.Read, getCmd(a)), need(policy.Read, trashedCmd(a)),
+		need(policy.Organize, putCmd(a)), need(policy.Organize, mkdirCmd(a)), need(policy.Organize, mvCmd(a)),
+		need(policy.Organize, renameCmd(a)), need(policy.Organize, driveTrashCmd(a)), need(policy.Organize, restoreCmd(a)),
+		need(policy.Organize, unshareCmd(a)),
+		need(policy.Full, driveDeleteCmd(a)), need(policy.Full, emptyTrashCmd(a)), need(policy.Full, shareCmd(a)),
+	)
 	return drive
 }
 
@@ -340,13 +348,19 @@ func renameCmd(a *App) *cobra.Command {
 
 func driveTrashCmd(a *App) *cobra.Command {
 	return &cobra.Command{
-		Use: "trash PATH|ID", Short: "Move to the kDrive trash", Args: cobra.ExactArgs(1),
+		Use: "trash PATH|ID", Short: "Move to the kDrive trash (top-level folders need level full)", Args: cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			c, f, err := a.resolve(args[0])
 			if err != nil {
 				return err
 			}
-			if err := c.Trash(f); err != nil {
+			topLevel := f.ParentID == api.RootID && f.ID != api.RootID
+			if topLevel {
+				if err := a.require(policy.Full, "drive trash of the top-level folder "+f.Name); err != nil {
+					return err
+				}
+			}
+			if err := c.Trash(f, topLevel); err != nil {
 				return err
 			}
 			r := a.fileRowOf(f)
@@ -412,8 +426,153 @@ func restoreCmd(a *App) *cobra.Command {
 	return cmd
 }
 
-func contactsCmd(a *App) *cobra.Command {
+func driveDeleteCmd(a *App) *cobra.Command {
+	var yes bool
+	cmd := &cobra.Command{
+		Use:   "delete ID...",
+		Short: "Permanently delete items that are in the kDrive trash (level full)",
+		Long: `Permanently delete items that are already in the kDrive trash (ids from trash or
+trashed). Move them there first with trash. This cannot be undone.`,
+		Args: cobra.MinimumNArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			ids := make([]int64, 0, len(args))
+			for _, arg := range args {
+				id, err := strconv.ParseInt(arg, 10, 64)
+				if err != nil {
+					return fmt.Errorf("%q: delete takes the numeric ids printed by trashed", arg)
+				}
+				ids = append(ids, id)
+			}
+			c, err := a.Client()
+			if err != nil {
+				return err
+			}
+			if err := a.confirm(fmt.Sprintf("Permanently delete %d item(s) from the kDrive trash? This cannot be undone.", len(ids)), yes); err != nil {
+				return err
+			}
+			for i, id := range ids {
+				if err := c.DeleteFromTrash(id); err != nil {
+					return fmt.Errorf("%w (%d of %d deleted before the error)", err, i, len(ids))
+				}
+			}
+			return a.emit(map[string]any{"deleted": ids}, func() { a.printf("permanently deleted %d item(s)\n", len(ids)) })
+		},
+	}
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask on a terminal")
+	return cmd
+}
+
+func emptyTrashCmd(a *App) *cobra.Command {
+	var yes bool
+	cmd := &cobra.Command{
+		Use: "empty-trash", Short: "Permanently delete everything in the kDrive trash (level full)", Args: cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			c, err := a.Client()
+			if err != nil {
+				return err
+			}
+			files, err := c.Trashed(1000)
+			if err != nil {
+				return err
+			}
+			if len(files) == 0 {
+				return a.emit(map[string]any{"deleted": 0}, func() { a.printf("the kDrive trash is already empty\n") })
+			}
+			count := fmt.Sprint(len(files))
+			if len(files) == 1000 {
+				count = "1000+"
+			}
+			if err := a.confirm("Permanently delete the "+count+" item(s) in the kDrive trash? This cannot be undone.", yes); err != nil {
+				return err
+			}
+			if err := c.EmptyTrash(); err != nil {
+				return err
+			}
+			return a.emit(map[string]any{"deleted": count}, func() { a.printf("emptied the kDrive trash (%s item(s))\n", count) })
+		},
+	}
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask on a terminal")
+	return cmd
+}
+
+func shareCmd(a *App) *cobra.Command {
+	var password, expires string
+	var yes bool
+	cmd := &cobra.Command{
+		Use:   "share PATH|ID",
+		Short: "Create a share link: anyone with the URL can open it (level full)",
+		Long: `Create a share link for a file or folder and print its URL. Anyone with the URL can
+open and download it, unless --password is given. Remove it with unshare.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			var o api.LinkOptions
+			o.Password = password
+			if expires != "" {
+				day, err := time.ParseInLocation("2006-01-02", expires, a.location())
+				if err != nil {
+					return errors.New("--expires takes a date, YYYY-MM-DD")
+				}
+				if !day.After(a.Now()) {
+					return errors.New("--expires must be in the future")
+				}
+				o.ValidUntil = day.AddDate(0, 0, 1).Unix() // valid through that whole day
+			}
+			c, f, err := a.resolve(args[0])
+			if err != nil {
+				return err
+			}
+			if existing, err := c.Link(f); err != nil {
+				return err
+			} else if existing != nil && existing.URL != "" {
+				return fmt.Errorf("%s already has a share link: %s (remove it with drive unshare to make a new one)", f.Name, existing.URL)
+			}
+			question := fmt.Sprintf("Make %s available to anyone with the link?", f.Name)
+			if err := a.confirm(question, yes); err != nil {
+				return err
+			}
+			link, err := c.CreateLink(f, o)
+			if err != nil {
+				return err
+			}
+			if link.URL == "" { // some API versions answer without the link: read it back
+				if link, err = c.Link(f); err != nil || link == nil {
+					return fmt.Errorf("the link was created but cannot be read back: %v", err)
+				}
+			}
+			out := map[string]any{"file": f.Name, "id": f.ID, "url": link.URL, "password": o.Password != ""}
+			if o.ValidUntil > 0 {
+				out["expires"] = expires
+			}
+			return a.emit(out, func() {
+				a.printf("%s\n", link.URL)
+				a.note("anyone with this link can open %s; remove it with: ksuite drive unshare %d", f.Name, f.ID)
+			})
+		},
+	}
+	cmd.Flags().StringVar(&password, "password", "", "require this password to open the link (paid kSuite plans)")
+	cmd.Flags().StringVar(&expires, "expires", "", "last day the link works, YYYY-MM-DD (paid kSuite plans)")
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask on a terminal")
+	return cmd
+}
+
+func unshareCmd(a *App) *cobra.Command {
 	return &cobra.Command{
+		Use: "unshare PATH|ID", Short: "Remove the share link of a file or folder", Args: cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			c, f, err := a.resolve(args[0])
+			if err != nil {
+				return err
+			}
+			if err := c.RemoveLink(f); err != nil {
+				return err
+			}
+			return a.emit(map[string]any{"unshared": f.Name, "id": f.ID}, func() { a.printf("removed the share link of %s\n", f.Name) })
+		},
+	}
+}
+
+func contactsCmd(a *App) *cobra.Command {
+	return need(policy.Read, &cobra.Command{
 		Use: "contacts [TEXT]", Short: "List or search contacts", Args: cobra.MaximumNArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			c, err := a.Client()
@@ -456,7 +615,7 @@ func contactsCmd(a *App) *cobra.Command {
 				}
 			})
 		},
-	}
+	})
 }
 
 func strs(v []any) []string {

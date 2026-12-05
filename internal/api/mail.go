@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -656,4 +657,58 @@ func ParseRecipients(s string) ([]Recipient, error) {
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+// --- permanent deletion (policy level full) --------------------------------
+
+// DeleteMessages deletes messages permanently. It cannot be undone.
+func (c *Client) DeleteMessages(ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if err := checkUIDs(ids); err != nil {
+		return err
+	}
+	base, err := c.mb()
+	if err != nil {
+		return err
+	}
+	_, err = c.call(request{method: http.MethodPost, url: base + "/message/delete",
+		body: map[string]any{"uids": ids, "move_reactions": false}}, nil)
+	return err
+}
+
+// EmptiableRoles are the folders EmptyFolder accepts: emptying Trash or Spam is what the
+// webmail offers; wiping the Inbox in one call is not.
+var EmptiableRoles = []string{"TRASH", "SPAM"}
+
+// EmptyFolder permanently deletes every message in a Trash or Spam folder, in batches.
+// It returns how many were deleted.
+func (c *Client) EmptyFolder(f *Folder) (int, error) {
+	if !slices.Contains(EmptiableRoles, f.Role) {
+		return 0, errorf("refusing to empty %q: only the Trash and Spam folders can be emptied", f.Path)
+	}
+	deleted := 0
+	seen := map[string]bool{}
+	for {
+		msgs, err := c.Messages(f.ID, ListOptions{Limit: 100})
+		if err != nil {
+			return deleted, err
+		}
+		if len(msgs) == 0 {
+			return deleted, nil
+		}
+		ids := make([]string, 0, len(msgs))
+		for _, m := range msgs {
+			if seen[m.UID] { // the server kept a message we deleted: stop rather than loop
+				return deleted, errorf("message %s is still in %s after deletion", m.UID, f.Path)
+			}
+			seen[m.UID] = true
+			ids = append(ids, m.UID)
+		}
+		if err := c.DeleteMessages(ids); err != nil {
+			return deleted, err
+		}
+		deleted += len(ids)
+	}
 }

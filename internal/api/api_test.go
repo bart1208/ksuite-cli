@@ -294,15 +294,84 @@ func TestDriveTrashRefusesTopLevel(t *testing.T) {
 	f := fakeapi.New(t)
 	c := f.Client()
 	c.DriveID = "99"
-	if err := c.Trash(&File{ID: 5, Name: "Private", ParentID: RootID}); err == nil {
+	if err := c.Trash(&File{ID: 5, Name: "Private", ParentID: RootID}, false); err == nil {
 		t.Fatal("top-level folders must not be trashed")
+	}
+	if err := c.Trash(&File{ID: RootID, Name: ""}, true); err == nil {
+		t.Fatal("the root must never be trashed")
 	}
 	if len(f.Find("DELETE")) > 0 {
 		t.Fatal("no request may be sent")
 	}
 	f.On("DELETE /api/2/drive/99/files/8", nil)
-	if err := c.Trash(&File{ID: 8, Name: "x", ParentID: 5}); err != nil {
+	if err := c.Trash(&File{ID: 8, Name: "x", ParentID: 5}, false); err != nil {
 		t.Fatal(err)
+	}
+	f.On("DELETE /api/2/drive/99/files/5", nil)
+	if err := c.Trash(&File{ID: 5, Name: "Private", ParentID: RootID}, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEmptyFolderDeletesInBatchesAndOnlyTrashOrSpam(t *testing.T) {
+	f := fakeapi.New(t)
+	f.WithMailbox()
+	c := f.Client()
+	inbox, _ := c.Folder("INBOX")
+	if _, err := c.EmptyFolder(inbox); err == nil {
+		t.Fatal("the inbox must not be emptied")
+	}
+	pages := [][]string{{"1@TRASHID", "2@TRASHID"}, {"3@TRASHID"}, {}}
+	f.Handle("GET /mail/mail/"+fakeapi.MailboxUUID+"/folder/TRASHID/message", func(*http.Request, []byte) (int, any) {
+		page := pages[0]
+		pages = pages[1:]
+		threads := []map[string]any{}
+		for _, uid := range page {
+			threads = append(threads, map[string]any{"uid": uid})
+		}
+		return 200, map[string]any{"threads": threads}
+	})
+	f.On("POST /mail/mail/"+fakeapi.MailboxUUID+"/message/delete", nil)
+	trash, _ := c.Folder("TRASH")
+	n, err := c.EmptyFolder(trash)
+	if err != nil || n != 3 || len(f.Find("message/delete")) != 2 {
+		t.Fatalf("deleted %d, %v, %d delete calls", n, err, len(f.Find("message/delete")))
+	}
+}
+
+func TestEmptyFolderStopsIfMessagesComeBack(t *testing.T) {
+	f := fakeapi.New(t)
+	f.WithMailbox()
+	lists := 0
+	f.Handle("GET /mail/mail/"+fakeapi.MailboxUUID+"/folder/TRASHID/message", func(*http.Request, []byte) (int, any) {
+		if lists++; lists > 5 { // without the guard the loop would never end: end it here and fail below
+			return 200, map[string]any{"threads": []any{}}
+		}
+		return 200, map[string]any{"threads": []map[string]any{{"uid": "1@TRASHID"}}}
+	})
+	f.On("POST /mail/mail/"+fakeapi.MailboxUUID+"/message/delete", nil)
+	c := f.Client()
+	trash, _ := c.Folder("TRASH")
+	if _, err := c.EmptyFolder(trash); err == nil || len(f.Find("message/delete")) != 1 {
+		t.Fatalf("a message that survives deletion must stop the loop at once: %v, %d deletes", err, len(f.Find("message/delete")))
+	}
+}
+
+func TestShareLinkRequestAndMissingLink(t *testing.T) {
+	f := fakeapi.New(t)
+	f.On("POST /api/2/drive/99/files/8/link", map[string]any{"url": "https://kdrive.example/s/abc", "right": "password"})
+	c := f.Client()
+	c.DriveID = "99"
+	link, err := c.CreateLink(&File{ID: 8}, LinkOptions{Password: "pw", ValidUntil: 1800000000})
+	if err != nil || link.URL != "https://kdrive.example/s/abc" {
+		t.Fatalf("%+v %v", link, err)
+	}
+	body := f.Last("POST /api/2/drive/99/files/8/link")
+	if body["right"] != "password" || body["password"] != "pw" || body["valid_until"] != float64(1800000000) || body["can_edit"] != false {
+		t.Errorf("body %v", body)
+	}
+	if l, err := c.Link(&File{ID: 9}); l != nil || err != nil {
+		t.Errorf("a file without a link (HTTP 404) must give nil, nil: %+v %v", l, err)
 	}
 }
 

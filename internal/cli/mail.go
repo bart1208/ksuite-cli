@@ -1,17 +1,18 @@
 package cli
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/bart1208/ksuite-cli/internal/api"
+	"github.com/bart1208/ksuite-cli/internal/policy"
 )
 
 // msgRow is the stable --json shape of a message summary.
@@ -60,10 +61,15 @@ func (a *App) printMessages(rows []msgRow) {
 func mailCmd(a *App) *cobra.Command {
 	mail := &cobra.Command{Use: "mail", Short: "kMail: read, organise, draft and send"}
 	mail.AddCommand(
-		mailboxesCmd(a), foldersCmd(a), listCmd(a), searchCmd(a), readCmd(a), attachmentCmd(a),
-		moveCmd(a), roleMoveCmd(a, "archive", "ARCHIVE", "Move messages to Archives"),
-		roleMoveCmd(a, "trash", "TRASH", "Move messages to Trash (never deletes)"),
-		markCmd(a), flagCmd(a), draftsCmd(a), draftCmd(a), sendCmd(a),
+		need(policy.Read, mailboxesCmd(a)), need(policy.Read, foldersCmd(a)), need(policy.Read, listCmd(a)),
+		need(policy.Read, searchCmd(a)), need(policy.Read, readCmd(a)), need(policy.Read, attachmentCmd(a)),
+		need(policy.Read, draftsCmd(a)), draftCmd(a),
+		need(policy.Organize, moveCmd(a)),
+		need(policy.Organize, roleMoveCmd(a, "archive", "ARCHIVE", "Move messages to Archives")),
+		need(policy.Organize, roleMoveCmd(a, "trash", "TRASH", "Move messages to Trash (they can be restored)")),
+		need(policy.Organize, markCmd(a)), need(policy.Organize, flagCmd(a)),
+		need(policy.Send, sendCmd(a)),
+		need(policy.Full, mailDeleteCmd(a)), need(policy.Full, mailEmptyCmd(a)),
 	)
 	return mail
 }
@@ -624,29 +630,52 @@ func draftCmd(a *App) *cobra.Command {
 			return a.emit(map[string]string{"deleted_draft": d.UUID}, func() { a.printf("deleted draft %s\n", d.UUID) })
 		},
 	}
-	draft.AddCommand(newCmd, editCmd, showCmd, deleteCmd)
+	draft.AddCommand(need(policy.Draft, newCmd), need(policy.Draft, editCmd), need(policy.Read, showCmd),
+		need(policy.Draft, deleteCmd))
 	return draft
 }
 
 func sendCmd(a *App) *cobra.Command {
 	var yes bool
+	var df draftFlags
 	cmd := &cobra.Command{
-		Use:   "send DRAFT",
-		Short: "Send an existing draft",
-		Long: `Send an existing draft. There is no compose-and-send: whatever goes out was a draft
-someone could read first. On a terminal it asks for confirmation unless --yes.
-[policy] send = false in the config file disables it.`,
-		Args: cobra.ExactArgs(1),
-		RunE: func(_ *cobra.Command, args []string) error {
+		Use:   "send DRAFT | send --to ... --subject ... --body ...",
+		Short: "Send an existing draft (or, at level full, a new message)",
+		Long: `Send an existing draft: whatever goes out was a draft someone could read first.
+With --to/--subject/--body (and the other draft flags) and no DRAFT it composes and sends
+in one step, which needs level full. On a terminal it asks for confirmation unless --yes.
+[policy] send_to, if set, limits the recipients.`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			direct := len(args) == 0
+			if direct {
+				if !anyChanged(cmd, draftFlagNames) {
+					return errors.New("give the DRAFT to send (see mail drafts), or --to, --subject and --body to send a new message")
+				}
+				if err := a.require(policy.Full, "mail send without a draft"); err != nil {
+					return err
+				}
+			} else if anyChanged(cmd, draftFlagNames) {
+				return errors.New("to change the draft, run mail draft edit first; send takes the DRAFT alone")
+			}
 			c, err := a.Client()
 			if err != nil {
 				return err
 			}
-			if !a.Settings.AllowSend {
-				return fmt.Errorf("sending is disabled by [policy] send = false in %s", a.Settings.Path)
+			var d *api.Draft
+			if direct {
+				d = &api.Draft{}
+				if err := a.applyDraftFlags(cmd, c, &df, d, true); err != nil {
+					return err
+				}
+			} else if d, err = c.Draft(args[0]); err != nil {
+				return err
 			}
-			d, err := c.Draft(args[0])
-			if err != nil {
+			var addresses []string
+			for _, r := range slices.Concat(d.To, d.Cc, d.Bcc) {
+				addresses = append(addresses, r.Email)
+			}
+			if err := a.Settings.Policy.CheckRecipients("`mail send`", addresses); err != nil {
 				return err
 			}
 			v := viewOf(d)
@@ -658,17 +687,92 @@ someone could read first. On a terminal it asks for confirmation unless --yes.
 				line += ", bcc " + v.Bcc
 			}
 			a.note("%s", line)
-			if a.IsTTY() && !yes {
-				fmt.Fprint(a.Err, "Send it? [y/N] ")
-				answer, _ := bufio.NewReader(a.In).ReadString('\n')
-				if a := strings.ToLower(strings.TrimSpace(answer)); a != "y" && a != "yes" {
-					return errors.New("not sent")
+			if err := a.confirm("Send it?", yes); err != nil {
+				return err
+			}
+			if direct {
+				if d, err = c.SaveDraft(d); err != nil {
+					return err
 				}
+				v.Draft = d.UUID
 			}
 			if err := c.SendDraft(d); err != nil {
 				return err
 			}
 			return a.emit(map[string]any{"sent": v}, func() { a.printf("sent %q to %s\n", v.Subject, v.To) })
+		},
+	}
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask on a terminal")
+	df.register(cmd)
+	return cmd
+}
+
+var draftFlagNames = []string{"to", "cc", "bcc", "subject", "body", "body-file", "html", "attach", "reply-to"}
+
+func anyChanged(cmd *cobra.Command, names []string) bool {
+	for _, n := range names {
+		if cmd.Flags().Changed(n) {
+			return true
+		}
+	}
+	return false
+}
+
+func mailDeleteCmd(a *App) *cobra.Command {
+	var yes bool
+	cmd := &cobra.Command{
+		Use: "delete ID...", Short: "Delete messages permanently (level full; use trash to keep them restorable)",
+		Args: cobra.MinimumNArgs(1),
+		RunE: func(_ *cobra.Command, ids []string) error {
+			c, err := a.Client()
+			if err != nil {
+				return err
+			}
+			if err := a.confirm(fmt.Sprintf("Permanently delete %d message(s)? This cannot be undone.", len(ids)), yes); err != nil {
+				return err
+			}
+			if err := c.DeleteMessages(ids); err != nil {
+				return err
+			}
+			return a.emit(map[string]any{"deleted": ids}, func() { a.printf("permanently deleted %d message(s)\n", len(ids)) })
+		},
+	}
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask on a terminal")
+	return cmd
+}
+
+func mailEmptyCmd(a *App) *cobra.Command {
+	var yes bool
+	cmd := &cobra.Command{
+		Use:   "empty [Trash|Spam]",
+		Short: "Permanently delete every message in the Trash (or Spam) folder (level full)",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			ref := "TRASH"
+			if len(args) == 1 {
+				ref = args[0]
+			}
+			c, err := a.Client()
+			if err != nil {
+				return err
+			}
+			f, err := c.Folder(ref)
+			if err != nil {
+				return err
+			}
+			if !slices.Contains(api.EmptiableRoles, f.Role) {
+				return fmt.Errorf("only the Trash and Spam folders can be emptied, not %q", f.Path)
+			}
+			if err := a.confirm(fmt.Sprintf("Permanently delete the %d message(s) in %s? This cannot be undone.", f.Total, f.Path), yes); err != nil {
+				return err
+			}
+			n, err := c.EmptyFolder(f)
+			if err != nil {
+				return fmt.Errorf("%w (%d deleted before the error)", err, n)
+			}
+			return a.emit(map[string]any{"emptied": f.Path, "deleted": n}, func() {
+				a.printf("permanently deleted %d message(s) from %s\n", n, f.Path)
+			})
 		},
 	}
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask on a terminal")

@@ -1,0 +1,264 @@
+package cli
+
+import (
+	"bufio"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/spf13/cobra"
+
+	"github.com/bart1208/ksuite-cli/internal/config"
+	"github.com/bart1208/ksuite-cli/internal/fakeapi"
+	"github.com/bart1208/ksuite-cli/internal/policy"
+)
+
+// A command added without need(...) would silently require "full": make that a test failure.
+func TestEveryCommandDeclaresItsLevel(t *testing.T) {
+	var walk func(*cobra.Command)
+	walk = func(c *cobra.Command) {
+		if c.Runnable() && c.HasParent() {
+			if _, ok := c.Annotations[levelKey]; !ok {
+				t.Errorf("%q has no level: wrap it in need(...)", c.CommandPath())
+			}
+		}
+		for _, sub := range c.Commands() {
+			walk(sub)
+		}
+	}
+	walk(Root(NewApp(), "test"))
+}
+
+// The level table in the README and the help text must match the code.
+func TestLevelsOfKeyCommands(t *testing.T) {
+	want := map[string]policy.Level{
+		"mail read": policy.Read, "mail draft show": policy.Read, "drive get": policy.Read, "whoami": policy.Read,
+		"mail draft new": policy.Draft, "mail draft delete": policy.Draft,
+		"mail trash": policy.Organize, "cal add": policy.Organize, "drive put": policy.Organize, "drive trash": policy.Organize,
+		"drive unshare": policy.Organize,
+		"mail send":     policy.Send, "cal invite": policy.Send,
+		"mail delete": policy.Full, "mail empty": policy.Full, "drive delete": policy.Full,
+		"drive empty-trash": policy.Full, "drive share": policy.Full,
+	}
+	root := Root(NewApp(), "test")
+	for path, level := range want {
+		cmd, _, err := root.Find(strings.Fields(path))
+		if err != nil {
+			t.Fatal(path, err)
+		}
+		if got, _ := levelOf(cmd); got != level {
+			t.Errorf("%s: level %s, want %s", path, got, level)
+		}
+	}
+}
+
+func TestBlockedCommandSendsNothingAndExits3(t *testing.T) {
+	h := newHarness(t)
+	h.settings.Policy.Level = policy.Read
+	h.in = strings.NewReader("text")
+	code := h.run("mail", "draft", "new", "--to", "ann@example.ch", "--subject", "x")
+	if code != ExitBlocked {
+		t.Fatalf("exit %d", code)
+	}
+	if len(h.f.Find("draft")) > 0 || !strings.Contains(h.err.String(), "`mail draft new` needs level draft (current: read") {
+		t.Fatalf("calls %d, stderr %q", len(h.f.Find("draft")), h.err.String())
+	}
+}
+
+func TestLevelFlagOnlyLowers(t *testing.T) {
+	h := newHarness(t)
+	h.settings.Policy.Level = policy.Organize
+	if code := h.run("--level", "read", "mail", "trash", "1@INBOXID"); code != ExitBlocked || len(h.f.Find("move")) > 0 {
+		t.Fatalf("--level read must block trash: exit %d", code)
+	}
+	if !strings.Contains(h.err.String(), "from --level") {
+		t.Errorf("stderr should name the source: %q", h.err.String())
+	}
+	h.settings.Policy = policy.Policy{Level: policy.Organize, Source: "cfg"}
+	if code := h.run("--level", "full", "mail", "list"); code != 1 || !strings.Contains(h.err.String(), "cannot raise") {
+		t.Fatalf("--level above the config must fail: exit %d, %q", code, h.err.String())
+	}
+}
+
+func TestSendToAllowlist(t *testing.T) {
+	h := newHarness(t)
+	h.f.On("GET "+draftPath+"/d1", map[string]any{"uuid": "d1", "subject": "Hello", "body": "Hi",
+		"to":  []map[string]string{{"email": "ann@example.ch"}},
+		"bcc": []map[string]string{{"email": "Eve@Evil.test"}}})
+	h.f.On("PUT "+draftPath+"/d1", map[string]any{})
+	h.settings.Policy.SendTo = []string{"*@example.ch"}
+	if code := h.run("mail", "send", "d1"); code != ExitBlocked || len(h.f.Find("PUT")) > 0 {
+		t.Fatalf("a bcc outside send_to must block: exit %d, %q", code, h.err.String())
+	}
+	if !strings.Contains(h.err.String(), "Eve@Evil.test") {
+		t.Errorf("the refused address must be named: %q", h.err.String())
+	}
+	h.settings.Policy.SendTo = []string{"*@example.ch", "@evil.test"}
+	if code := h.run("mail", "send", "d1"); code != 0 || len(h.f.Find("PUT")) != 1 {
+		t.Fatalf("all recipients allowed: exit %d, %q", code, h.err.String())
+	}
+}
+
+func TestSendWithoutDraftNeedsFull(t *testing.T) {
+	h := newHarness(t)
+	h.f.On("POST "+draftPath, map[string]any{"uuid": "d9"})
+	h.f.On("GET "+draftPath+"/d9", map[string]any{"uuid": "d9", "subject": "Now", "body": "b",
+		"to": []map[string]string{{"email": "ann@example.ch"}}})
+	h.f.On("PUT "+draftPath+"/d9", map[string]any{})
+	args := []string{"mail", "send", "--to", "ann@example.ch", "--subject", "Now", "--body", "b"}
+	if code := h.run(args...); code != ExitBlocked || len(h.f.Find("draft")) > 0 {
+		t.Fatalf("direct send at level send must be blocked: exit %d", code)
+	}
+	h.settings.Policy.Level = policy.Full
+	if code := h.run(args...); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	if len(h.f.Find("POST "+draftPath)) != 1 || h.f.Last("PUT " + draftPath + "/d9")["action"] != "send" {
+		t.Error("expected one saved draft, then sent")
+	}
+	if code := h.run("mail", "send"); code != 1 {
+		t.Error("send with neither a draft nor flags must fail")
+	}
+	if code := h.run("mail", "send", "d9", "--subject", "changed"); code != 1 {
+		t.Error("a DRAFT plus draft flags must fail instead of ignoring the flags")
+	}
+}
+
+func TestPermanentDeleteAsksOnTerminal(t *testing.T) {
+	h := newHarness(t)
+	h.settings.Policy.Level = policy.Full
+	h.f.On("POST /mail/mail/"+fakeapi.MailboxUUID+"/message/delete", nil)
+	h.tty, h.in = true, strings.NewReader("n\n")
+	if code := h.run("mail", "delete", "1@INBOXID"); code == 0 || len(h.f.Find("message/delete")) > 0 {
+		t.Fatalf("answering n must delete nothing (exit %d)", code)
+	}
+	h.in = strings.NewReader("y\n")
+	if code := h.run("mail", "delete", "1@INBOXID"); code != 0 || len(h.f.Find("message/delete")) != 1 {
+		t.Fatalf("answering y must delete (exit %d, %q)", code, h.err.String())
+	}
+	if h.f.Last("message/delete")["uids"].([]any)[0] != "1@INBOXID" {
+		t.Error("wrong uids")
+	}
+}
+
+func TestDriveTrashTopLevelNeedsFull(t *testing.T) {
+	h := newHarness(t)
+	h.settings.Policy.Level = policy.Organize
+	h.f.On("GET /api/3/drive/99/files/5", map[string]any{"id": 5, "name": "Private", "type": "dir", "parent_id": 1})
+	h.f.On("DELETE /api/2/drive/99/files/5", nil)
+	if code := h.run("drive", "trash", "5"); code != ExitBlocked || len(h.f.Find("DELETE")) > 0 {
+		t.Fatalf("exit %d, %q", code, h.err.String())
+	}
+	h.settings.Policy.Level = policy.Full
+	if code := h.run("drive", "trash", "5"); code != 0 || len(h.f.Find("DELETE")) != 1 {
+		t.Fatalf("exit %d, %q", code, h.err.String())
+	}
+}
+
+func TestShareRefusesSecondLinkAndPrintsURL(t *testing.T) {
+	h := newHarness(t)
+	h.settings.Policy.Level = policy.Full
+	h.f.On("GET /api/3/drive/99/files/8", map[string]any{"id": 8, "name": "a.pdf", "type": "file", "parent_id": 5})
+	h.f.On("POST /api/2/drive/99/files/8/link", map[string]any{"url": "https://kdrive.example/s/x"})
+	if code := h.run("drive", "share", "8", "--expires", "2026-12-31"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	if strings.TrimSpace(h.out.String()) != "https://kdrive.example/s/x" {
+		t.Errorf("stdout must be the URL alone: %q", h.out.String())
+	}
+	h.f.On("GET /api/2/drive/99/files/8/link", map[string]any{"url": "https://kdrive.example/s/x"})
+	if code := h.run("drive", "share", "8"); code != 1 || len(h.f.Find("POST")) != 1 {
+		t.Fatalf("an existing link must not be replaced: exit %d", code)
+	}
+	if code := h.run("drive", "share", "8", "--expires", "2026-01-01"); code != 1 {
+		t.Error("a past expiry must be refused")
+	}
+}
+
+func TestActionLog(t *testing.T) {
+	h := newHarness(t)
+	h.settings.LogPath = filepath.Join(t.TempDir(), "state", "actions.log")
+	h.f.On("POST /mail/mail/"+fakeapi.MailboxUUID+"/message/move", nil)
+	h.run("mail", "list") // reads are not logged (and the route is missing: an error)
+	if code := h.run("mail", "trash", "1@INBOXID"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	h.run("drive", "share", "8", "--password", "hunter2")
+	data, err := os.ReadFile(h.settings.LogPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "hunter2") {
+		t.Fatal("the log must not contain passwords")
+	}
+	var entries []logEntry
+	sc := bufio.NewScanner(strings.NewReader(string(data)))
+	for sc.Scan() {
+		var e logEntry
+		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, e)
+	}
+	if len(entries) != 2 || entries[0].Action != "mail trash" || entries[0].Result != "ok" ||
+		entries[1].Action != "drive share" || entries[1].Result != "blocked" {
+		t.Fatalf("entries %+v", entries)
+	}
+	if info, _ := os.Stat(h.settings.LogPath); info.Mode().Perm()&0o077 != 0 {
+		t.Errorf("log mode %v", info.Mode().Perm())
+	}
+}
+
+func TestActionLogFailsClosed(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	h.settings.LogPath = filepath.Join(dir, "file", "actions.log")
+	if err := os.WriteFile(filepath.Join(dir, "file"), nil, 0o600); err != nil { // a file where the directory should be
+		t.Fatal(err)
+	}
+	h.f.On("POST /mail/mail/"+fakeapi.MailboxUUID+"/message/move", nil)
+	if code := h.run("mail", "trash", "1@INBOXID"); code == 0 || len(h.f.Find("move")) > 0 {
+		t.Fatalf("an unwritable log must stop the change: exit %d", code)
+	}
+}
+
+func TestConfigPolicySettings(t *testing.T) {
+	t.Setenv("KSUITE_LEVEL", "")
+	write := func(body string) string {
+		p := filepath.Join(t.TempDir(), "config.toml")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	s, err := config.Load(write("[policy]\nlevel = \"organize\"\nsend_to = [\"*@example.ch\"]\nlog = \"~/ks.log\"\n"))
+	if err != nil || s.Policy.Level != policy.Organize || len(s.Policy.SendTo) != 1 || !filepath.IsAbs(s.LogPath) {
+		t.Fatalf("%+v %v", s, err)
+	}
+	if _, err := config.Load(write("[policy]\nlevl = \"read\"\n")); err == nil || !strings.Contains(err.Error(), "policy.levl") {
+		t.Errorf("a misspelt key must be an error: %v", err)
+	}
+	if _, err := config.Load(write("[policy]\nsend = false\n")); err == nil || !strings.Contains(err.Error(), "replaced by level") {
+		t.Errorf("the old send switch must explain the change: %v", err)
+	}
+	if _, err := config.Load(write("[policy]\nlevel = \"admin\"\n")); err == nil {
+		t.Error("an unknown level must be an error")
+	}
+	if _, err := config.Load(write("[policy]\nsend_to = [\"example.ch\"]\n")); err == nil {
+		t.Error("a send_to entry without @ must be an error")
+	}
+	missing := filepath.Join(t.TempDir(), "none.toml")
+	if s, _ := config.Load(missing); s.Policy.Level != policy.Send || s.Policy.Source != "default" {
+		t.Errorf("default level %+v", s.Policy)
+	}
+	t.Setenv("KSUITE_LEVEL", "read")
+	if s, _ := config.Load(missing); s.Policy.Level != policy.Read || s.Policy.Source != "KSUITE_LEVEL" {
+		t.Errorf("KSUITE_LEVEL must lower: %+v", s.Policy)
+	}
+	t.Setenv("KSUITE_LEVEL", "full")
+	if _, err := config.Load(missing); err == nil {
+		t.Error("KSUITE_LEVEL must not raise the level")
+	}
+}

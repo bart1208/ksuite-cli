@@ -7,6 +7,14 @@ First version.
 - `mail`: mailboxes, folders, list, search, read, attachment, move, archive, trash, mark, flag,
   drafts, draft new/edit/show/delete (replies, attachments, stdin bodies), send of an existing draft.
 - `cal`: calendars, list, show, add (timed, all-day, recurring), update, delete, invite.
-- `drive`: ls, info, search, get, put, mkdir, mv, rename, trash, trashed, restore.
+- `drive`: ls, info, search, get, put, mkdir, mv, rename, trash, trashed, restore, unshare.
 - `contacts`, `whoami`.
-- Config file with `token_command`, `[policy] send = false`, `--json` everywhere.
+- Permission levels `read` < `draft` < `organize` < `send` (default) < `full`, set with
+  `[policy] level`; `KSUITE_LEVEL` and `--level` can only lower it. A refused action exits with
+  code 3.
+- `[policy] send_to`: the only recipients mail and invitations may go to.
+- `[policy] log`: one JSON line per change made or refused (passwords hidden).
+- Level `full` only: `mail delete` and `mail empty` (permanent), `mail send` without a draft,
+  `drive delete` and `drive empty-trash` (permanent), `drive share` (public link), trashing a
+  top-level kDrive folder.
+- Config file with `token_command`, `--json` everywhere.

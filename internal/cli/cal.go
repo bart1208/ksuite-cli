@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/bart1208/ksuite-cli/internal/api"
+	"github.com/bart1208/ksuite-cli/internal/policy"
 )
 
 // eventRow is the stable --json shape of an event. All-day events show their last day (inclusive).
@@ -76,7 +77,11 @@ func (a *App) printEvent(r eventRow) {
 
 func calCmd(a *App) *cobra.Command {
 	cal := &cobra.Command{Use: "cal", Short: "Calendar: events and invitations"}
-	cal.AddCommand(calendarsCmd(a), calListCmd(a), calShowCmd(a), calAddCmd(a), calUpdateCmd(a), calDeleteCmd(a), calInviteCmd(a))
+	cal.AddCommand(
+		need(policy.Read, calendarsCmd(a)), need(policy.Read, calListCmd(a)), need(policy.Read, calShowCmd(a)),
+		need(policy.Organize, calAddCmd(a)), need(policy.Organize, calUpdateCmd(a)), need(policy.Organize, calDeleteCmd(a)),
+		need(policy.Send, calInviteCmd(a)),
+	)
 	return cal
 }
 
@@ -353,15 +358,16 @@ func calInviteCmd(a *App) *cobra.Command {
 	return &cobra.Command{
 		Use:   "invite ID EMAIL...",
 		Short: "Add attendees and e-mail them an invitation",
-		Long:  "Add attendees and e-mail them an invitation. This sends mail, so [policy] send = false disables it too.",
-		Args:  cobra.MinimumNArgs(2),
+		Long: `Add attendees and e-mail them an invitation. This sends mail: it needs level send, and
+[policy] send_to applies to the attendees.`,
+		Args: cobra.MinimumNArgs(2),
 		RunE: func(_ *cobra.Command, args []string) error {
 			c, e, err := a.event(args[0])
 			if err != nil {
 				return err
 			}
-			if !a.Settings.AllowSend {
-				return fmt.Errorf("invitations are disabled by [policy] send = false in %s", a.Settings.Path)
+			if err := a.Settings.Policy.CheckRecipients("`cal invite`", args[1:]); err != nil {
+				return err
 			}
 			a.note("inviting %s to %q", strings.Join(args[1:], ", "), e.Title)
 			if err := c.Invite(e, args[1:]); err != nil {

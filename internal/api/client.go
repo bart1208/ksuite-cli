@@ -54,8 +54,12 @@ func New(token string) *Client {
 	}
 }
 
-// Error is an API or usage error with a message meant for the user.
-type Error struct{ Msg string }
+// Error is an API or usage error with a message meant for the user. Status is the HTTP
+// status for API errors, 0 otherwise.
+type Error struct {
+	Msg    string
+	Status int
+}
 
 func (e *Error) Error() string { return e.Msg }
 
@@ -180,7 +184,8 @@ func (c *Client) send(r request) (*http.Response, error) {
 	if resp.StatusCode >= 400 {
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		resp.Body.Close()
-		return nil, errorf("%s %s: HTTP %d: %s", r.method, c.short(u), resp.StatusCode, describe(data))
+		return nil, &Error{Status: resp.StatusCode,
+			Msg: fmt.Sprintf("%s %s: HTTP %d: %s", r.method, c.short(u), resp.StatusCode, describe(data))}
 	}
 	return resp, nil
 }

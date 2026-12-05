@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -13,13 +14,22 @@ import (
 
 	"github.com/bart1208/ksuite-cli/internal/api"
 	"github.com/bart1208/ksuite-cli/internal/config"
+	"github.com/bart1208/ksuite-cli/internal/policy"
 )
 
 const description = `Unofficial command-line client for Infomaniak kSuite: Mail, Calendar, kDrive and Contacts.
 
-Safe by design for scripts and AI agents: mail is sent only from an existing draft,
-nothing is deleted permanently (mail and files go to the trash), and there are no
-public share links. Every command takes --json.
+Built for scripts and AI agents: a permission level decides what ksuite may do.
+
+  read      list, read, search, download
+  draft     + create, edit and delete mail drafts
+  organize  + move, archive, trash, flag; calendar events; kDrive uploads, moves, trash
+  send      + send drafts and calendar invitations (the default)
+  full      + permanent deletes, public share links, sending without a draft
+
+Set it with [policy] level in the config file; KSUITE_LEVEL or --level can only lower it.
+[policy] send_to limits who mail may go to. A refused action exits with code 3.
+Every command takes --json.
 
 Configuration: KSUITE_TOKEN, or token_command in ~/.config/ksuite-cli/config.toml.
 See https://github.com/bart1208/ksuite-cli`
@@ -34,9 +44,12 @@ type App struct {
 	// NewClient builds the API client from a token; tests point it at an httptest server.
 	NewClient func(token string) *api.Client
 
-	jsonOut bool
-	mailbox string
-	client  *api.Client
+	jsonOut   bool
+	mailbox   string
+	levelFlag string
+	action    string
+	log       *os.File
+	client    *api.Client
 }
 
 // NewApp returns an App wired to the real terminal and network.
@@ -56,12 +69,8 @@ func (a *App) Client() (*api.Client, error) {
 	if a.client != nil {
 		return a.client, nil
 	}
-	if a.Settings == nil {
-		s, err := config.Load(config.Path())
-		if err != nil {
-			return nil, err
-		}
-		a.Settings = s
+	if err := a.loadSettings(); err != nil {
+		return nil, err
 	}
 	for _, w := range a.Settings.Warnings {
 		fmt.Fprintln(a.Err, "ksuite: warning:", w)
@@ -113,6 +122,8 @@ func Root(a *App, version string) *cobra.Command {
 	root.SetErr(a.Err)
 	root.PersistentFlags().BoolVar(&a.jsonOut, "json", false, "machine-readable output")
 	root.PersistentFlags().StringVar(&a.mailbox, "mailbox", "", "mailbox e-mail or uuid (default: the primary one)")
+	root.PersistentFlags().StringVar(&a.levelFlag, "level", "", "lower the permission level for this run: "+strings.Join(policy.Names(), ", "))
+	root.PersistentPreRunE = a.preRun
 	root.AddCommand(mailCmd(a), calCmd(a), driveCmd(a), contactsCmd(a), whoamiCmd(a))
 	return root
 }
@@ -127,15 +138,22 @@ func Execute(version string) int {
 func Run(a *App, version string, args []string) int {
 	root := Root(a, version)
 	root.SetArgs(args)
-	if err := root.Execute(); err != nil {
+	_, err := root.ExecuteC()
+	a.writeLog(args, err)
+	switch {
+	case err == nil:
+		return 0
+	case policy.IsBlocked(err):
+		fmt.Fprintln(a.Err, "ksuite:", err)
+		return ExitBlocked
+	default:
 		fmt.Fprintln(a.Err, "ksuite:", err)
 		return 1
 	}
-	return 0
 }
 
 func whoamiCmd(a *App) *cobra.Command {
-	return &cobra.Command{
+	return need(policy.Read, &cobra.Command{
 		Use:   "whoami",
 		Short: "Account, mailbox, kDrive and calendar the token sees",
 		Args:  cobra.NoArgs,
@@ -155,7 +173,13 @@ func whoamiCmd(a *App) *cobra.Command {
 			out := map[string]any{
 				"account": p.DisplayName, "mailbox": box.Email, "aliases": box.Aliases,
 				"account_timezone": c.AccountTimezone(), "config": a.Settings.Path,
-				"sending": map[bool]string{true: "allowed", false: "disabled by policy"}[a.Settings.AllowSend],
+				"level": a.Settings.Policy.Level.String(), "level_from": a.Settings.Policy.Source,
+			}
+			if len(a.Settings.Policy.SendTo) > 0 {
+				out["send_to"] = a.Settings.Policy.SendTo
+			}
+			if a.Settings.LogPath != "" {
+				out["action_log"] = a.Settings.LogPath
 			}
 			if id, err := c.Drive(); err == nil {
 				out["drive_id"] = id
@@ -165,12 +189,12 @@ func whoamiCmd(a *App) *cobra.Command {
 			}
 			return a.emit(out, func() {
 				for _, k := range []string{"account", "mailbox", "aliases", "account_timezone", "drive_id",
-					"default_calendar", "sending", "config"} {
+					"default_calendar", "level", "level_from", "send_to", "action_log", "config"} {
 					if v, ok := out[k]; ok {
 						a.printf("%-17s %v\n", k, v)
 					}
 				}
 			})
 		},
-	}
+	})
 }

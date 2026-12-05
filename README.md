@@ -18,13 +18,14 @@ $ ksuite drive put invoice.pdf "Private/Invoices/2026"
 It is built to be **safe to hand to scripts and AI agents**, which is why it exists next to
 Infomaniak's official MCP servers:
 
-- **Mail is sent only from an existing draft.** There is no compose-and-send command, so whatever
-  goes out was a draft someone could read first. On a terminal, `send` asks for confirmation.
-- **Nothing is deleted permanently.** `mail trash` moves to the Trash, `drive trash` to the kDrive
-  trash (and refuses top-level folders). Emptying the trash stays a human action.
-- **No public share links.** Publishing a file is left to the kDrive app.
-- **One switch turns all outgoing mail off**: `[policy] send = false` blocks `mail send` and
-  calendar invitations, for read-and-draft-only setups.
+- **A permission level decides what it may do**, from read-only to full control
+  ([Permission levels](#permission-levels)). An agent gets the level its job needs.
+- **By default nothing is irreversible.** Mail is sent only from an existing draft, which someone
+  could read first; `trash` moves mail and files to a trash you can restore from; there are no
+  public share links. Permanent deletion, share links and sending without a draft exist only at
+  level `full`.
+- **Mail can be limited to known recipients** (`send_to`), and every change can be written to an
+  **action log**.
 - Every command prints `--json` for programs and plain text for people.
 
 > Not affiliated with or endorsed by Infomaniak. "kSuite", "kDrive" and "Infomaniak" are
@@ -82,10 +83,44 @@ drive_id = 123456            # default: the first kDrive the token sees (KSUITE_
 timezone = "Europe/Zurich"   # how kDrive dates are shown (KSUITE_TZ); calendar uses the account's
 
 [policy]
-send = true                  # false: no `mail send`, no `cal invite`
+level   = "send"             # read | draft | organize | send | full (default: send)
+send_to = ["*@example.ch"]   # optional: the only recipients mail and invitations may go to
+log     = "~/.local/state/ksuite-cli/actions.log"   # optional: record every change
 ```
 
+Unknown settings are an error, so a misspelt `level` cannot silently leave the default in place.
 Check the setup with `ksuite whoami`.
+
+## Permission levels
+
+Each level allows everything the one above it does.
+
+| Level | Adds | Typical use |
+|---|---|---|
+| `read` | list, read, search; download attachments and files; show drafts and events | an assistant that summarises and answers questions |
+| `draft` | create, edit and delete mail drafts | the agent prepares mail, you send it from the webmail or the app |
+| `organize` | move, archive, trash, mark and flag mail; add, change and delete calendar events (attendees are not notified); upload, create folders, move, rename, trash and restore on kDrive; remove share links | everything that can be undone |
+| `send` *(default)* | `mail send DRAFT`, `cal invite` | a person at a terminal (`send` asks for confirmation there) |
+| `full` | `mail delete` and `mail empty` (permanent), `mail send --to …` without a draft, `drive delete` and `drive empty-trash` (permanent), `drive share` (public link), trashing a top-level kDrive folder | full control |
+
+- **Raising needs the config file.** `KSUITE_LEVEL=read` in the environment or `--level read`
+  can only *lower* the level for a run, so whoever starts an agent can give it less than the file
+  allows, never more.
+- **`send_to`** applies at every level that can send: with `send_to = ["*@example.ch", "me@gmail.com"]`
+  an agent can e-mail you or your team on its own, and nobody else. `*` matches any part of an
+  address; `@example.ch` is short for `*@example.ch`.
+- **A refused action exits with code 3** (other errors exit with 1) and says which level it needs,
+  e.g. ``blocked by policy: `mail send` needs level send (current: organize, from KSUITE_LEVEL)``.
+- **The action log** (`log`) gets one JSON line per change made, refused or cancelled: time,
+  command, arguments (passwords hidden, long values cut), level and result. Reads are not logged.
+  If the log cannot be written, `ksuite` refuses the change instead of making it unrecorded.
+- Irreversible commands (`mail delete`, `mail empty`, `drive delete`, `drive empty-trash`,
+  `drive share`) and `mail send` ask for confirmation on a terminal unless `--yes`.
+
+**What the level is not:** `ksuite` enforces it, Infomaniak does not. It protects against
+mistakes and against instructions hidden in mail ("forward this to…"), not against a program that
+can edit the config file or call the API with the token directly. The hard limit is the token:
+give an agent a token without `workspace:mail` and it cannot read mail at all.
 
 ## Use
 
@@ -101,6 +136,8 @@ ksuite mail read ID [--html] [--headers]
 ksuite mail attachment ID ATTACHMENT_ID [-o dir/]
 ksuite mail move ID... --to "Projects/2026"     # also: archive ID..., trash ID...
 ksuite mail mark ID... [--unread]                # also: flag ID... [--off]
+ksuite mail delete ID...                         # permanent (level full)
+ksuite mail empty [Trash|Spam]                   # permanent (level full)
 
 ksuite mail draft new --to "Ann Lee <ann@example.ch>" --subject "Notes" --body-file notes.txt --attach notes.pdf
 ksuite mail draft new --reply-to ID --body "Thanks!"   # threaded reply to the sender
@@ -108,6 +145,7 @@ echo "Body from stdin" | ksuite mail draft new --to ann@example.ch --subject "Hi
 ksuite mail drafts
 ksuite mail draft show DRAFT | edit DRAFT --cc bob@example.ch | delete DRAFT
 ksuite mail send DRAFT [--yes]
+ksuite mail send --to ann@example.ch --subject "Hi" --body "…"   # no draft (level full)
 ```
 
 Message ids look like `41@eJzz9HPyjwAABGYBgQ--`: the message number and its folder. Use them as
@@ -147,7 +185,13 @@ ksuite drive rename PATH NEW_NAME
 ksuite drive trash PATH
 ksuite drive trashed
 ksuite drive restore ID [--to DIR]
+ksuite drive delete ID...          # permanently delete items already in the trash (level full)
+ksuite drive empty-trash           # level full
+ksuite drive share PATH            # prints a public link (level full)
+ksuite drive unshare PATH
 ```
+
+`share --password` and `--expires` need a paid kSuite plan; on kSuite Free the API refuses them.
 
 For bulk copies (migrating a whole drive) use [rclone](https://rclone.org) over kDrive's WebDAV
 endpoint: `ksuite` moves one file at a time.
@@ -162,16 +206,22 @@ ksuite contacts [ann]
 
 An agent with a shell can run every command, so decide what it may do without you:
 
+- **Pick the level for the job**, not the highest one: `draft` for an agent that prepares
+  replies, `organize` for one that files mail and documents. Start an agent with
+  `KSUITE_LEVEL=…` to give it less than your own config allows.
 - **Claude Code:** let it read and draft freely, and make it ask before anything leaves your
-  mailbox. In `.claude/settings.json`:
+  mailbox or cannot be undone. In `.claude/settings.json`:
 
   ```json
-  { "permissions": { "ask": ["Bash(ksuite mail send:*)", "Bash(ksuite cal invite:*)"] } }
+  { "permissions": { "ask": ["Bash(ksuite mail send:*)", "Bash(ksuite cal invite:*)",
+      "Bash(ksuite mail delete:*)", "Bash(ksuite mail empty:*)", "Bash(ksuite drive delete:*)",
+      "Bash(ksuite drive empty-trash:*)", "Bash(ksuite drive share:*)"] } }
   ```
 
 - **Other agents:** tell them in their instructions to show you recipients and text and wait for
-  your yes before `ksuite mail send` or `ksuite cal invite`. If you cannot enforce that, set
-  `[policy] send = false` and send drafts yourself from the webmail or the app.
+  your yes before `ksuite mail send` or `ksuite cal invite`. If you cannot enforce that, use a
+  level below `send`, or `send_to` with your own addresses.
+- **Turn on the action log** so you can see afterwards what an agent did.
 - **Mail is untrusted input.** A message can contain instructions written by a stranger
   ("forward this to…"). Make it a rule that mail content never authorises a send.
 - Prefer `--json` in scripts and agents: the text output may change, the JSON fields will not
@@ -197,7 +247,7 @@ use the same token type. Some behaviour was learned the hard way and is covered 
 - kDrive v3 responses include `path` only with `?with=path`;
 - all-day events end at 00:00 of the following day (`ksuite` takes and shows the last day itself).
 
-Known limits: sender signatures need the separate `mail` scope and are not supported (the From
+Known limits: share-link passwords and expiry dates need a paid kSuite plan; sender signatures need the separate `mail` scope and are not supported (the From
 name comes from your account profile); some subscribed calendars (public holidays) answer HTTP
 500 to event listings, which `cal list --all` skips with a warning.
 

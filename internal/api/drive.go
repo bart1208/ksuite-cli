@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -224,8 +225,12 @@ func (c *Client) Rename(f *File, name string) error {
 
 // Trash moves a file or folder to the kDrive trash. Top-level folders are refused:
 // they hold everything else and trashing one by mistake is too costly.
-func (c *Client) Trash(f *File) error {
-	if f.ID == RootID || f.ParentID == RootID {
+// Top-level folders (Private, Common documents) are refused unless allowTopLevel; the root never.
+func (c *Client) Trash(f *File, allowTopLevel bool) error {
+	if f.ID == RootID {
+		return errorf("refusing to trash the kDrive root")
+	}
+	if f.ParentID == RootID && !allowTopLevel {
 		return errorf("refusing to trash the top-level folder %q", f.Name)
 	}
 	base, err := c.drv(2)
@@ -276,4 +281,82 @@ type Contact struct {
 func (c *Client) Contacts() ([]Contact, error) {
 	var out []Contact
 	return out, c.get(c.ContactsBase+"/contact/all", url.Values{"with": {"emails,phones"}}, &out)
+}
+
+// --- permanent deletion and share links (policy level full) ----------------
+
+// DeleteFromTrash permanently deletes an item that is in the kDrive trash. It cannot be undone.
+func (c *Client) DeleteFromTrash(id int64) error {
+	base, err := c.drv(2)
+	if err != nil {
+		return err
+	}
+	_, err = c.call(request{method: http.MethodDelete, url: fmt.Sprintf("%s/trash/%d", base, id)}, nil)
+	return err
+}
+
+// EmptyTrash permanently deletes everything in the kDrive trash. It cannot be undone.
+func (c *Client) EmptyTrash() error {
+	base, err := c.drv(2)
+	if err != nil {
+		return err
+	}
+	_, err = c.call(request{method: http.MethodDelete, url: base + "/trash"}, nil)
+	return err
+}
+
+// LinkOptions are the settings of a share link.
+type LinkOptions struct {
+	Password   string // empty: anyone with the link
+	ValidUntil int64  // unix time; 0: no expiry
+}
+
+// ShareLink is a kDrive share link.
+type ShareLink struct {
+	URL        string `json:"url"`
+	Right      string `json:"right"`
+	ValidUntil *int64 `json:"valid_until"`
+}
+
+// CreateLink creates a share link for a file or folder: anyone with the URL can open it.
+func (c *Client) CreateLink(f *File, o LinkOptions) (*ShareLink, error) {
+	base, err := c.drv(2)
+	if err != nil {
+		return nil, err
+	}
+	body := map[string]any{"right": "public", "can_download": true, "can_edit": false, "can_comment": false}
+	if o.Password != "" {
+		body["right"], body["password"] = "password", o.Password
+	}
+	if o.ValidUntil > 0 {
+		body["valid_until"] = o.ValidUntil
+	}
+	var link ShareLink
+	_, err = c.call(request{method: http.MethodPost, url: fmt.Sprintf("%s/files/%d/link", base, f.ID), body: body}, &link)
+	return &link, err
+}
+
+// Link returns the share link of a file, or nil if it has none.
+func (c *Client) Link(f *File) (*ShareLink, error) {
+	base, err := c.drv(2)
+	if err != nil {
+		return nil, err
+	}
+	var link *ShareLink
+	err = c.get(fmt.Sprintf("%s/files/%d/link", base, f.ID), nil, &link)
+	var apiErr *Error
+	if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+		return nil, nil
+	}
+	return link, err
+}
+
+// RemoveLink deletes the share link of a file, so the URL stops working.
+func (c *Client) RemoveLink(f *File) error {
+	base, err := c.drv(2)
+	if err != nil {
+		return err
+	}
+	_, err = c.call(request{method: http.MethodDelete, url: fmt.Sprintf("%s/files/%d/link", base, f.ID)}, nil)
+	return err
 }
