@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -206,7 +207,7 @@ func TestActionLog(t *testing.T) {
 		entries[1].Action != "drive share" || entries[1].Result != "blocked" {
 		t.Fatalf("entries %+v", entries)
 	}
-	if info, _ := os.Stat(h.settings.LogPath); info.Mode().Perm()&0o077 != 0 {
+	if info, _ := os.Stat(h.settings.LogPath); runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
 		t.Errorf("log mode %v", info.Mode().Perm())
 	}
 }
