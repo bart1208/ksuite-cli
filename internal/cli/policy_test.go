@@ -263,3 +263,17 @@ func TestConfigPolicySettings(t *testing.T) {
 		t.Error("KSUITE_LEVEL must not raise the level")
 	}
 }
+
+func TestDriveDeleteOnlyTouchesTrashedItems(t *testing.T) {
+	h := newHarness(t)
+	h.settings.Policy.Level = policy.Full
+	h.f.On("GET /api/3/drive/99/trash", []map[string]any{{"id": 15, "name": "old", "type": "dir"}})
+	h.f.On("DELETE /api/2/drive/99/trash/15", nil)
+	h.f.On("DELETE /api/2/drive/99/trash/3", nil)
+	if code := h.run("drive", "delete", "15", "3"); code != 1 || len(h.f.Find("DELETE")) > 0 {
+		t.Fatalf("an id outside the trash must stop everything: exit %d, %d deletes", code, len(h.f.Find("DELETE")))
+	}
+	if code := h.run("drive", "delete", "15"); code != 0 || len(h.f.Find("DELETE /api/2/drive/99/trash/15")) != 1 {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+}

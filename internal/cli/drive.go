@@ -447,6 +447,21 @@ trashed). Move them there first with trash. This cannot be undone.`,
 			if err != nil {
 				return err
 			}
+			// Check locally that every id is in the trash, so a wrong id can never reach a
+			// file that is still in use, whatever the API would do with it.
+			trashed, err := c.Trashed(1000)
+			if err != nil {
+				return err
+			}
+			names := map[int64]string{}
+			for _, f := range trashed {
+				names[f.ID] = f.Name
+			}
+			for _, id := range ids {
+				if _, ok := names[id]; !ok {
+					return fmt.Errorf("%d is not in the kDrive trash (see drive trashed): move it there with drive trash first", id)
+				}
+			}
 			if err := a.confirm(fmt.Sprintf("Permanently delete %d item(s) from the kDrive trash? This cannot be undone.", len(ids)), yes); err != nil {
 				return err
 			}
