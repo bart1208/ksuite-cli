@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -23,7 +24,9 @@ var TokenVars = []string{"KSUITE_TOKEN", "INFOMANIAK_TOKEN"}
 
 // Settings are the effective settings. Environment variables override the file.
 type Settings struct {
-	Path         string
+	Path string
+	// Profile is the account in use: "default" (the top of the file) or a [profiles.NAME] section.
+	Profile      string
 	Loaded       bool
 	TokenCommand string
 	Token        string
@@ -36,7 +39,15 @@ type Settings struct {
 	Warnings []string
 }
 
-type fileFormat struct {
+// isDefault reports whether these are the default account's settings ("" counts: Settings
+// built by hand, as in tests, describe the default account).
+func (s *Settings) isDefault() bool { return s.Profile == "" || s.Profile == DefaultProfile }
+
+// DefaultProfile names the settings at the top of the file.
+const DefaultProfile = "default"
+
+// account is what the top of the file and each [profiles.NAME] section can set.
+type account struct {
 	TokenCommand string `toml:"token_command"`
 	Token        string `toml:"token"`
 	Mailbox      string `toml:"mailbox"`
@@ -47,6 +58,11 @@ type fileFormat struct {
 		SendTo []string `toml:"send_to"`
 		Log    string   `toml:"log"`
 	} `toml:"policy"`
+}
+
+type fileFormat struct {
+	account
+	Profiles map[string]account `toml:"profiles"`
 }
 
 // Path is $KSUITE_CONFIG, else $XDG_CONFIG_HOME/ksuite-cli/config.toml, else the OS config dir.
@@ -69,9 +85,21 @@ func Path() string {
 	return filepath.Join(dir, "ksuite-cli", "config.toml")
 }
 
-// Load reads the config file if it exists, then applies environment overrides.
-func Load(path string) (*Settings, error) {
-	s := &Settings{Path: path, Policy: policy.Policy{Level: policy.Default, Source: "default"}}
+// Load reads the config file if it exists, selects the profile (the argument, else
+// $KSUITE_PROFILE, else the default) and applies environment overrides.
+//
+// Profiles inherit nothing from the top of the file: each states its own token and policy, so
+// a second account never picks up the first one's level or token by accident. For the same
+// reason KSUITE_TOKEN, INFOMANIAK_TOKEN, KSUITE_MAILBOX and KSUITE_DRIVE_ID apply only to the
+// default profile.
+func Load(path, profile string) (*Settings, error) {
+	if profile == "" {
+		profile = os.Getenv("KSUITE_PROFILE")
+	}
+	if profile == "" {
+		profile = DefaultProfile
+	}
+	s := &Settings{Path: path, Profile: profile, Policy: policy.Policy{Level: policy.Default, Source: "default"}}
 	data, err := os.ReadFile(path)
 	switch {
 	case err == nil:
@@ -83,42 +111,37 @@ func Load(path string) (*Settings, error) {
 		// A misspelt policy key must not silently leave the default level in place.
 		if undecoded := meta.Undecoded(); len(undecoded) > 0 {
 			key := undecoded[0].String()
-			if key == "policy.send" {
+			if strings.HasSuffix(key, "policy.send") {
 				return nil, fmt.Errorf("%s: [policy] send was replaced by level: use level = \"organize\" (no sending) or \"send\"", path)
 			}
 			return nil, fmt.Errorf("%s: unknown setting %q", path, key)
 		}
 		s.Loaded = true
-		s.TokenCommand, s.Token, s.Mailbox, s.Timezone = f.TokenCommand, f.Token, f.Mailbox, f.Timezone
-		if f.DriveID != nil {
-			s.DriveID = fmt.Sprint(f.DriveID)
-		}
-		if f.Policy.Level != "" {
-			l, err := policy.Parse(f.Policy.Level)
-			if err != nil {
-				return nil, fmt.Errorf("%s: [policy] %w", path, err)
+		acc, where := f.account, path
+		if profile != DefaultProfile {
+			p, ok := f.Profiles[profile]
+			if !ok {
+				return nil, fmt.Errorf("%s: no profile %q (profiles: %s)", path, profile, profileNames(f.Profiles))
 			}
-			s.Policy.Level, s.Policy.Source = l, path
+			acc, where = p, path+" [profiles."+profile+"]"
 		}
-		if err := policy.ValidatePatterns(f.Policy.SendTo); err != nil {
-			return nil, fmt.Errorf("%s: [policy] %w", path, err)
-		}
-		s.Policy.SendTo = f.Policy.SendTo
-		s.LogPath = expandHome(f.Policy.Log)
-		if s.Token != "" && runtime.GOOS != "windows" {
-			if info, err := os.Stat(path); err == nil && info.Mode().Perm()&0o077 != 0 {
-				s.Warnings = append(s.Warnings, path+" holds a token and is readable by others: chmod 600 it")
-			}
+		if err := s.apply(acc, where); err != nil {
+			return nil, err
 		}
 	case errors.Is(err, os.ErrNotExist):
+		if profile != DefaultProfile {
+			return nil, fmt.Errorf("profile %q: %s does not exist", profile, path)
+		}
 	default:
 		return nil, fmt.Errorf("cannot read %s: %w", path, err)
 	}
-	if v := os.Getenv("KSUITE_MAILBOX"); v != "" {
-		s.Mailbox = v
-	}
-	if v := os.Getenv("KSUITE_DRIVE_ID"); v != "" {
-		s.DriveID = v
+	if profile == DefaultProfile {
+		if v := os.Getenv("KSUITE_MAILBOX"); v != "" {
+			s.Mailbox = v
+		}
+		if v := os.Getenv("KSUITE_DRIVE_ID"); v != "" {
+			s.DriveID = v
+		}
 	}
 	if v := os.Getenv("KSUITE_TZ"); v != "" {
 		s.Timezone = v
@@ -129,6 +152,43 @@ func Load(path string) (*Settings, error) {
 		}
 	}
 	return s, nil
+}
+
+func (s *Settings) apply(acc account, where string) error {
+	s.TokenCommand, s.Token, s.Mailbox, s.Timezone = acc.TokenCommand, acc.Token, acc.Mailbox, acc.Timezone
+	if acc.DriveID != nil {
+		s.DriveID = fmt.Sprint(acc.DriveID)
+	}
+	if acc.Policy.Level != "" {
+		l, err := policy.Parse(acc.Policy.Level)
+		if err != nil {
+			return fmt.Errorf("%s: [policy] %w", where, err)
+		}
+		s.Policy.Level, s.Policy.Source = l, where
+	}
+	if err := policy.ValidatePatterns(acc.Policy.SendTo); err != nil {
+		return fmt.Errorf("%s: [policy] %w", where, err)
+	}
+	s.Policy.SendTo = acc.Policy.SendTo
+	s.LogPath = expandHome(acc.Policy.Log)
+	if s.Token != "" && runtime.GOOS != "windows" {
+		if info, err := os.Stat(s.Path); err == nil && info.Mode().Perm()&0o077 != 0 {
+			s.Warnings = append(s.Warnings, s.Path+" holds a token and is readable by others: chmod 600 it")
+		}
+	}
+	return nil
+}
+
+func profileNames(m map[string]account) string {
+	if len(m) == 0 {
+		return "none"
+	}
+	names := make([]string, 0, len(m))
+	for n := range m {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return strings.Join(names, ", ")
 }
 
 func expandHome(p string) string {
@@ -143,7 +203,7 @@ func expandHome(p string) string {
 // ResolveToken returns the API token: environment variable, then token_command, then token.
 func (s *Settings) ResolveToken() (string, error) {
 	for _, v := range TokenVars {
-		if t := os.Getenv(v); t != "" {
+		if t := os.Getenv(v); t != "" && s.isDefault() {
 			return t, nil
 		}
 	}
@@ -169,6 +229,9 @@ func (s *Settings) ResolveToken() (string, error) {
 	}
 	if s.Token != "" {
 		return s.Token, nil
+	}
+	if !s.isDefault() {
+		return "", fmt.Errorf("no API token for profile %q: set token_command in [profiles.%s] of %s", s.Profile, s.Profile, s.Path)
 	}
 	return "", fmt.Errorf("no API token: set KSUITE_TOKEN, or token_command in %s "+
 		"(create a token at https://manager.infomaniak.com/v3/ng/accounts/token/list)", s.Path)

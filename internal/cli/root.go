@@ -28,6 +28,7 @@ Built for scripts and AI agents: a permission level decides what ksuite may do.
   full      + permanent deletes, public share links, sending without a draft
 
 Set it with [policy] level in the config file; KSUITE_LEVEL or --level can only lower it.
+Several accounts: [profiles.NAME] sections, chosen with --profile or KSUITE_PROFILE.
 [policy] send_to limits who mail may go to. A refused action exits with code 3.
 Every command takes --json.
 
@@ -47,6 +48,7 @@ type App struct {
 	jsonOut   bool
 	mailbox   string
 	levelFlag string
+	profile   string
 	action    string
 	log       *os.File
 	client    *api.Client
@@ -122,6 +124,7 @@ func Root(a *App, version string) *cobra.Command {
 	root.SetErr(a.Err)
 	root.PersistentFlags().BoolVar(&a.jsonOut, "json", false, "machine-readable output")
 	root.PersistentFlags().StringVar(&a.mailbox, "mailbox", "", "mailbox e-mail or uuid (default: the primary one)")
+	root.PersistentFlags().StringVar(&a.profile, "profile", "", "account from [profiles.NAME] in the config file (also KSUITE_PROFILE)")
 	root.PersistentFlags().StringVar(&a.levelFlag, "level", "", "lower the permission level for this run: "+strings.Join(policy.Names(), ", "))
 	root.PersistentPreRunE = a.preRun
 	root.AddCommand(mailCmd(a), calCmd(a), driveCmd(a), contactsCmd(a), whoamiCmd(a))
@@ -172,7 +175,7 @@ func whoamiCmd(a *App) *cobra.Command {
 			}
 			out := map[string]any{
 				"account": p.DisplayName, "mailbox": box.Email, "aliases": box.Aliases,
-				"account_timezone": c.AccountTimezone(), "config": a.Settings.Path,
+				"account_timezone": c.AccountTimezone(), "config": a.Settings.Path, "profile": a.Settings.Profile,
 				"level": a.Settings.Policy.Level.String(), "level_from": a.Settings.Policy.Source,
 			}
 			if len(a.Settings.Policy.SendTo) > 0 {
@@ -188,7 +191,7 @@ func whoamiCmd(a *App) *cobra.Command {
 				out["default_calendar"] = cal.Name
 			}
 			return a.emit(out, func() {
-				for _, k := range []string{"account", "mailbox", "aliases", "account_timezone", "drive_id",
+				for _, k := range []string{"profile", "account", "mailbox", "aliases", "account_timezone", "drive_id",
 					"default_calendar", "level", "level_from", "send_to", "action_log", "config"} {
 					if v, ok := out[k]; ok {
 						a.printf("%-17s %v\n", k, v)

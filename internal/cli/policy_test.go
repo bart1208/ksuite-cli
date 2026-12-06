@@ -234,32 +234,32 @@ func TestConfigPolicySettings(t *testing.T) {
 		}
 		return p
 	}
-	s, err := config.Load(write("[policy]\nlevel = \"organize\"\nsend_to = [\"*@example.ch\"]\nlog = \"~/ks.log\"\n"))
+	s, err := config.Load(write("[policy]\nlevel = \"organize\"\nsend_to = [\"*@example.ch\"]\nlog = \"~/ks.log\"\n"), "")
 	if err != nil || s.Policy.Level != policy.Organize || len(s.Policy.SendTo) != 1 || !filepath.IsAbs(s.LogPath) {
 		t.Fatalf("%+v %v", s, err)
 	}
-	if _, err := config.Load(write("[policy]\nlevl = \"read\"\n")); err == nil || !strings.Contains(err.Error(), "policy.levl") {
+	if _, err := config.Load(write("[policy]\nlevl = \"read\"\n"), ""); err == nil || !strings.Contains(err.Error(), "policy.levl") {
 		t.Errorf("a misspelt key must be an error: %v", err)
 	}
-	if _, err := config.Load(write("[policy]\nsend = false\n")); err == nil || !strings.Contains(err.Error(), "replaced by level") {
+	if _, err := config.Load(write("[policy]\nsend = false\n"), ""); err == nil || !strings.Contains(err.Error(), "replaced by level") {
 		t.Errorf("the old send switch must explain the change: %v", err)
 	}
-	if _, err := config.Load(write("[policy]\nlevel = \"admin\"\n")); err == nil {
+	if _, err := config.Load(write("[policy]\nlevel = \"admin\"\n"), ""); err == nil {
 		t.Error("an unknown level must be an error")
 	}
-	if _, err := config.Load(write("[policy]\nsend_to = [\"example.ch\"]\n")); err == nil {
+	if _, err := config.Load(write("[policy]\nsend_to = [\"example.ch\"]\n"), ""); err == nil {
 		t.Error("a send_to entry without @ must be an error")
 	}
 	missing := filepath.Join(t.TempDir(), "none.toml")
-	if s, _ := config.Load(missing); s.Policy.Level != policy.Send || s.Policy.Source != "default" {
+	if s, _ := config.Load(missing, ""); s.Policy.Level != policy.Send || s.Policy.Source != "default" {
 		t.Errorf("default level %+v", s.Policy)
 	}
 	t.Setenv("KSUITE_LEVEL", "read")
-	if s, _ := config.Load(missing); s.Policy.Level != policy.Read || s.Policy.Source != "KSUITE_LEVEL" {
+	if s, _ := config.Load(missing, ""); s.Policy.Level != policy.Read || s.Policy.Source != "KSUITE_LEVEL" {
 		t.Errorf("KSUITE_LEVEL must lower: %+v", s.Policy)
 	}
 	t.Setenv("KSUITE_LEVEL", "full")
-	if _, err := config.Load(missing); err == nil {
+	if _, err := config.Load(missing, ""); err == nil {
 		t.Error("KSUITE_LEVEL must not raise the level")
 	}
 }
@@ -275,5 +275,55 @@ func TestDriveDeleteOnlyTouchesTrashedItems(t *testing.T) {
 	}
 	if code := h.run("drive", "delete", "15"); code != 0 || len(h.f.Find("DELETE /api/2/drive/99/trash/15")) != 1 {
 		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+}
+
+func TestProfiles(t *testing.T) {
+	t.Setenv("KSUITE_PROFILE", "")
+	t.Setenv("KSUITE_LEVEL", "")
+	t.Setenv("KSUITE_TOKEN", "env-token-of-the-default-account")
+	t.Setenv("KSUITE_MAILBOX", "me@example.ch")
+	path := filepath.Join(t.TempDir(), "config.toml")
+	body := `token_command = "echo main"
+[policy]
+level = "full"
+
+[profiles.agent]
+token_command = "echo agent"
+mailbox = "bot@example.ch"
+[profiles.agent.policy]
+send_to = ["me@example.ch"]
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	main, err := config.Load(path, "")
+	if err != nil || main.Profile != "default" || main.Policy.Level != policy.Full || main.Mailbox != "me@example.ch" {
+		t.Fatalf("default: %+v %v", main, err)
+	}
+	if tok, _ := main.ResolveToken(); tok != "env-token-of-the-default-account" {
+		t.Errorf("the default profile takes the environment token, got %q", tok)
+	}
+	agent, err := config.Load(path, "agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agent.Policy.Level != policy.Default || agent.Mailbox != "bot@example.ch" || len(agent.Policy.SendTo) != 1 {
+		t.Errorf("a profile must not inherit the top-level level or the env mailbox: %+v", agent)
+	}
+	if tok, _ := agent.ResolveToken(); tok != "agent" {
+		t.Errorf("a profile must use its own token, never the environment one: %q", tok)
+	}
+	t.Setenv("KSUITE_PROFILE", "agent")
+	if s, _ := config.Load(path, ""); s.Profile != "agent" {
+		t.Error("KSUITE_PROFILE must select the profile")
+	}
+	if _, err := config.Load(path, "nobody"); err == nil || !strings.Contains(err.Error(), "agent") {
+		t.Errorf("an unknown profile must fail and list the known ones: %v", err)
+	}
+	bad := filepath.Join(t.TempDir(), "bad.toml")
+	_ = os.WriteFile(bad, []byte("[profiles.agent.policy]\nlevle = \"read\"\n"), 0o600)
+	if _, err := config.Load(bad, "agent"); err == nil {
+		t.Error("a misspelt key inside a profile must be an error")
 	}
 }

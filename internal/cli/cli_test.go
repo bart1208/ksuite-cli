@@ -200,7 +200,7 @@ func TestTokenResolutionOrder(t *testing.T) {
 	}
 	t.Setenv("KSUITE_TOKEN", "")
 	t.Setenv("INFOMANIAK_TOKEN", "")
-	s, err := config.Load(path)
+	s, err := config.Load(path, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func TestConfigWarnsAboutReadableToken(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`token = "x"`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s, err := config.Load(path)
+	s, err := config.Load(path, "")
 	if err != nil {
 		t.Fatal(err)
 	}

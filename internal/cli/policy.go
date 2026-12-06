@@ -53,7 +53,7 @@ func (a *App) loadSettings() error {
 	if a.Settings != nil {
 		return nil
 	}
-	s, err := config.Load(config.Path())
+	s, err := config.Load(config.Path(), a.profile)
 	if err != nil {
 		return err
 	}
@@ -127,12 +127,13 @@ func (a *App) openLog() error {
 
 // logEntry is one line of the action log.
 type logEntry struct {
-	Time   string   `json:"time"`
-	Action string   `json:"action"`
-	Args   []string `json:"args"`
-	Level  string   `json:"level"`
-	Result string   `json:"result"` // ok, blocked, cancelled, error
-	Error  string   `json:"error,omitempty"`
+	Time    string   `json:"time"`
+	Profile string   `json:"profile"`
+	Action  string   `json:"action"`
+	Args    []string `json:"args"`
+	Level   string   `json:"level"`
+	Result  string   `json:"result"` // ok, blocked, cancelled, error
+	Error   string   `json:"error,omitempty"`
 }
 
 // writeLog records a change or a refusal. Reads are not logged.
@@ -141,7 +142,7 @@ func (a *App) writeLog(args []string, err error) {
 		return
 	}
 	defer func() { a.log.Close(); a.log = nil }()
-	e := logEntry{Time: a.Now().Format(time.RFC3339), Action: a.action, Args: redact(args),
+	e := logEntry{Time: a.Now().Format(time.RFC3339), Profile: a.Settings.Profile, Action: a.action, Args: redact(args),
 		Level: a.Settings.Policy.Level.String(), Result: "ok"}
 	switch {
 	case err == nil:

@@ -91,6 +91,27 @@ log     = "~/.local/state/ksuite-cli/actions.log"   # optional: record every cha
 Unknown settings are an error, so a misspelt `level` cannot silently leave the default in place.
 Check the setup with `ksuite whoami`.
 
+### Several accounts
+
+Add a `[profiles.NAME]` section per extra account and pick it with `--profile NAME` or
+`KSUITE_PROFILE=NAME`; without one, `ksuite` uses the settings at the top of the file.
+
+```toml
+token_command = "pass show infomaniak/me"      # your own account
+[policy]
+level = "send"
+
+[profiles.bot]                                 # a mailbox your scripts or agents own
+token_command = "pass show infomaniak/bot"
+[profiles.bot.policy]
+level   = "send"
+send_to = ["me@example.ch"]                    # it may write to you, and nobody else
+```
+
+A profile inherits nothing from the top of the file: it states its own token and policy, so it
+can never pick up your account's level by accident. For the same reason `KSUITE_TOKEN`,
+`INFOMANIAK_TOKEN`, `KSUITE_MAILBOX` and `KSUITE_DRIVE_ID` apply only to the default profile.
+
 ## Permission levels
 
 Each level allows everything the one above it does.
@@ -213,10 +234,19 @@ An agent with a shell can run every command, so decide what it may do without yo
   mailbox or cannot be undone. In `.claude/settings.json`:
 
   ```json
-  { "permissions": { "ask": ["Bash(ksuite mail send:*)", "Bash(ksuite cal invite:*)",
-      "Bash(ksuite mail delete:*)", "Bash(ksuite mail empty:*)", "Bash(ksuite drive delete:*)",
-      "Bash(ksuite drive empty-trash:*)", "Bash(ksuite drive share:*)"] } }
+  { "permissions": { "ask": [
+      "Bash(ksuite mail send *)", "Bash(ksuite * mail send *)",
+      "Bash(ksuite cal invite *)", "Bash(ksuite * cal invite *)",
+      "Bash(ksuite mail delete *)", "Bash(ksuite * mail delete *)",
+      "Bash(ksuite mail empty *)", "Bash(ksuite * mail empty *)",
+      "Bash(ksuite drive delete *)", "Bash(ksuite * drive delete *)",
+      "Bash(ksuite drive empty-trash *)", "Bash(ksuite * drive empty-trash *)",
+      "Bash(ksuite drive share *)", "Bash(ksuite * drive share *)"] } }
   ```
+
+  Each command needs both forms: the second catches options written before it
+  (`ksuite --json mail send …`, `ksuite --profile bot mail send …`). Ask rules are a second
+  line of defence; the level is the one `ksuite` enforces.
 
 - **Other agents:** tell them in their instructions to show you recipients and text and wait for
   your yes before `ksuite mail send` or `ksuite cal invite`. If you cannot enforce that, use a

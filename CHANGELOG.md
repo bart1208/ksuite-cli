@@ -17,4 +17,6 @@ First version.
 - Level `full` only: `mail delete` and `mail empty` (permanent), `mail send` without a draft,
   `drive delete` and `drive empty-trash` (permanent), `drive share` (public link), trashing a
   top-level kDrive folder.
+- Several accounts: `[profiles.NAME]` sections, chosen with `--profile` or `KSUITE_PROFILE`;
+  a profile inherits nothing, and the token environment variables apply only to the default.
 - Config file with `token_command`, `--json` everywhere.
