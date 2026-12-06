@@ -290,7 +290,13 @@ go build ./cmd/ksuite
 ```
 
 `internal/api` is the typed client, `internal/cli` the commands, `internal/fakeapi` the fake server
-used by the tests. Releases are built by GoReleaser when a `v*` tag is pushed.
+used by the tests.
+
+`e2e/` holds an end-to-end suite that runs every area against a **real** account: send and
+receive (to the account itself), attachments, archive, permanent deletes, calendar events,
+kDrive uploads, share links and the trash. It touches only items it creates, never empties a
+trash, and refuses to run on the default profile. See the comment at the top of
+`e2e/e2e_test.go`; it runs only with `-tags e2e` and `KSUITE_E2E=1`. Releases are built by GoReleaser when a `v*` tag is pushed.
 
 Issues and pull requests are welcome. Please include `--json` output (with personal data removed)
 when reporting an API change.

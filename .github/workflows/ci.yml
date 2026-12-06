@@ -23,5 +23,6 @@ jobs:
         if: runner.os == 'Linux'
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
       - run: go vet ./...
+      - run: go vet -tags e2e ./e2e/   # compile the live suite; it runs only by hand
       - run: go test -race ./...
       - run: go build ./cmd/ksuite
