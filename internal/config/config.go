@@ -103,6 +103,11 @@ func Load(path, profile string) (*Settings, error) {
 	data, err := os.ReadFile(path)
 	switch {
 	case err == nil:
+		// The file decides the permission level and may run a command (token_command): another
+		// user who can write it can act as you. ssh refuses such files for the same reason.
+		if info, err := os.Stat(path); err == nil && runtime.GOOS != "windows" && info.Mode().Perm()&0o002 != 0 {
+			return nil, fmt.Errorf("%s is writable by every user on this machine: chmod 600 it", path)
+		}
 		var f fileFormat
 		meta, err := toml.Decode(string(data), &f)
 		if err != nil {

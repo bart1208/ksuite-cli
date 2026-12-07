@@ -327,3 +327,25 @@ send_to = ["me@example.ch"]
 		t.Error("a misspelt key inside a profile must be an error")
 	}
 }
+
+func TestConfigWritableByEveryoneIsRefused(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permissions")
+	}
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("[policy]\nlevel = \"read\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o646); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.Load(path, ""); err == nil || !strings.Contains(err.Error(), "writable by every user") {
+		t.Fatalf("a world-writable config must be refused, got %v", err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.Load(path, ""); err != nil {
+		t.Fatalf("a readable config without a token is fine: %v", err)
+	}
+}

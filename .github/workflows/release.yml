@@ -16,8 +16,9 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
+          go-version: stable   # ship binaries built with the latest standard-library fixes
       - run: go test ./...
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
       - uses: goreleaser/goreleaser-action@v6
         with:
           distribution: goreleaser

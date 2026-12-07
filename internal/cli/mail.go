@@ -268,8 +268,10 @@ func readCmd(a *App) *cobra.Command {
 
 func attachmentCmd(a *App) *cobra.Command {
 	var output string
+	var force bool
 	cmd := &cobra.Command{
-		Use: "attachment ID ATTACHMENT_ID", Short: "Download an attachment", Args: cobra.ExactArgs(2),
+		Use: "attachment ID ATTACHMENT_ID", Short: "Download an attachment (never replaces a file unless --force)",
+		Args: cobra.ExactArgs(2),
 		RunE: func(_ *cobra.Command, args []string) error {
 			c, err := a.Client()
 			if err != nil {
@@ -294,15 +296,16 @@ func attachmentCmd(a *App) *cobra.Command {
 				return err
 			}
 			if target == "" {
-				target = filepath.Join(dir, name)
+				target = filepath.Join(dir, localName(name))
 			}
-			if err := os.Rename(tmp.Name(), target); err != nil {
+			if err := placeDownload(tmp.Name(), target, force); err != nil {
 				return err
 			}
 			return a.savedReport(target)
 		},
 	}
 	cmd.Flags().StringVarP(&output, "output", "o", "", "file or directory")
+	cmd.Flags().BoolVar(&force, "force", false, "replace an existing file")
 	return cmd
 }
 

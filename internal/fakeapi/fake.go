@@ -42,6 +42,12 @@ func New(t *testing.T) *Fake {
 			return
 		}
 		status, out := h(r, body)
+		if f, ok := out.(File); ok {
+			w.Header().Set("Content-Disposition", f.Disposition)
+			w.WriteHeader(status)
+			_, _ = w.Write(f.Content)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		switch v := out.(type) {
@@ -55,6 +61,12 @@ func New(t *testing.T) *Fake {
 	}))
 	t.Cleanup(f.srv.Close)
 	return f
+}
+
+// File is a download response: raw content with a Content-Disposition header.
+type File struct {
+	Disposition string
+	Content     []byte
 }
 
 func (f *Fake) On(methodPath string, data any) {

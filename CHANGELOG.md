@@ -20,3 +20,6 @@ First version.
 - Several accounts: `[profiles.NAME]` sections, chosen with `--profile` or `KSUITE_PROFILE`;
   a profile inherits nothing, and the token environment variables apply only to the default.
 - Config file with `token_command`, `--json` everywhere.
+- Hostile input: text output and prompts drop terminal control and bidi characters;
+  `mail attachment` and `drive get` sanitise the remote file name (no directories, no hidden
+  files) and refuse to replace an existing file without `--force`.

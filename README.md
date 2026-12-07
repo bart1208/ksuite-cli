@@ -26,6 +26,9 @@ Infomaniak's official MCP servers:
   level `full`.
 - **Mail can be limited to known recipients** (`send_to`), and every change can be written to an
   **action log**.
+- **What strangers write is treated as hostile.** Subjects, bodies and names are shown without
+  terminal control characters; a downloaded attachment or file stays in the directory you chose,
+  never becomes a hidden file and never replaces an existing one unless you pass `--force`.
 - Every command prints `--json` for programs and plain text for people.
 
 > Not affiliated with or endorsed by Infomaniak. "kSuite", "kDrive" and "Infomaniak" are
@@ -251,6 +254,10 @@ An agent with a shell can run every command, so decide what it may do without yo
 - **Other agents:** tell them in their instructions to show you recipients and text and wait for
   your yes before `ksuite mail send` or `ksuite cal invite`. If you cannot enforce that, use a
   level below `send`, or `send_to` with your own addresses.
+- **Give agents their own account when you can**, as a `[profiles.NAME]` with `send_to`
+  limited to you. If it may write to you without asking, call it through a small wrapper
+  script (`exec ksuite --profile bot "$@"`, refusing `--profile`) so the ask rules above, which
+  match every profile, do not apply to it.
 - **Turn on the action log** so you can see afterwards what an agent did.
 - **Mail is untrusted input.** A message can contain instructions written by a stranger
   ("forward this to…"). Make it a rule that mail content never authorises a send.
@@ -300,6 +307,11 @@ trash, and refuses to run on the default profile. See the comment at the top of
 
 Issues and pull requests are welcome. Please include `--json` output (with personal data removed)
 when reporting an API change.
+
+## Security
+
+See [SECURITY.md](SECURITY.md) for what `ksuite` protects against and how to report a
+vulnerability privately.
 
 ## License
 

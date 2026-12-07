@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -100,7 +101,7 @@ func (a *App) confirm(question string, yes bool) error {
 	if yes || !a.IsTTY() {
 		return nil
 	}
-	fmt.Fprintf(a.Err, "%s [y/N] ", question)
+	_, _ = io.WriteString(a.Err, cleanText(question)+" [y/N] ")
 	answer, _ := bufio.NewReader(a.In).ReadString('\n')
 	if ans := strings.ToLower(strings.TrimSpace(answer)); ans != "y" && ans != "yes" {
 		return errDeclined

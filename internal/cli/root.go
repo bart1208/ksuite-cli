@@ -105,10 +105,16 @@ func (a *App) emit(data any, text func()) error {
 	return nil
 }
 
-func (a *App) printf(format string, args ...any) { fmt.Fprintf(a.Out, format, args...) }
+// printf writes text output. Every value shown passes through cleanText: much of it was
+// written by other people (see cleanText).
+func (a *App) printf(format string, args ...any) {
+	_, _ = io.WriteString(a.Out, cleanText(fmt.Sprintf(format, args...)))
+}
 
 // note goes to stderr so --json output stays clean.
-func (a *App) note(format string, args ...any) { fmt.Fprintf(a.Err, format+"\n", args...) }
+func (a *App) note(format string, args ...any) {
+	_, _ = io.WriteString(a.Err, cleanText(fmt.Sprintf(format, args...))+"\n")
+}
 
 // Root builds the command tree.
 func Root(a *App, version string) *cobra.Command {
@@ -147,10 +153,10 @@ func Run(a *App, version string, args []string) int {
 	case err == nil:
 		return 0
 	case policy.IsBlocked(err):
-		fmt.Fprintln(a.Err, "ksuite:", err)
+		a.note("ksuite: %v", err)
 		return ExitBlocked
 	default:
-		fmt.Fprintln(a.Err, "ksuite:", err)
+		a.note("ksuite: %v", err)
 		return 1
 	}
 }

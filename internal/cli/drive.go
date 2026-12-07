@@ -189,8 +189,9 @@ func driveSearchCmd(a *App) *cobra.Command {
 
 func getCmd(a *App) *cobra.Command {
 	var output string
+	var force bool
 	cmd := &cobra.Command{
-		Use: "get PATH|ID", Short: "Download a file", Args: cobra.ExactArgs(1),
+		Use: "get PATH|ID", Short: "Download a file (never replaces a file unless --force)", Args: cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			c, f, err := a.resolve(args[0])
 			if err != nil {
@@ -201,9 +202,9 @@ func getCmd(a *App) *cobra.Command {
 			}
 			target := output
 			if target == "" {
-				target = f.Name
+				target = localName(f.Name)
 			} else if info, err := os.Stat(target); err == nil && info.IsDir() {
-				target = filepath.Join(target, f.Name)
+				target = filepath.Join(target, localName(f.Name))
 			}
 			tmp, err := os.CreateTemp(filepath.Dir(target), ".ksuite-*.part")
 			if err != nil {
@@ -217,13 +218,14 @@ func getCmd(a *App) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := os.Rename(tmp.Name(), target); err != nil {
+			if err := placeDownload(tmp.Name(), target, force); err != nil {
 				return err
 			}
 			return a.savedReport(target)
 		},
 	}
 	cmd.Flags().StringVarP(&output, "output", "o", "", "file or directory")
+	cmd.Flags().BoolVar(&force, "force", false, "replace an existing file")
 	return cmd
 }
 
