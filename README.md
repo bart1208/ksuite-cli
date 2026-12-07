@@ -41,7 +41,7 @@ Infomaniak's official MCP servers:
 [Releases](https://github.com/bart1208/ksuite-cli/releases), extract `ksuite` and put it on your
 `PATH`. Linux, macOS and Windows, amd64 and arm64. No runtime needed.
 
-**With Go** (1.24+):
+**With Go** (1.26+):
 
 ```sh
 go install github.com/bart1208/ksuite-cli/cmd/ksuite@latest
