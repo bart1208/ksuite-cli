@@ -289,8 +289,9 @@ func TestDrive(t *testing.T) {
 	}
 	var folder file
 	must(t, &folder, "drive", "mkdir", strings.TrimPrefix(base+"/"+tag, "1/"))
+	deleted := false
 	t.Cleanup(func() { // if a step failed, at least leave nothing outside the trash
-		if !trashed(t, folder.ID) {
+		if !deleted && !trashed(t, folder.ID) {
 			ks(t, "drive", "trash", fmt.Sprint(folder.ID))
 		}
 	})
@@ -340,6 +341,7 @@ func TestDrive(t *testing.T) {
 	must(t, nil, "drive", "restore", fmt.Sprint(f.ID))
 	must(t, nil, "drive", "trash", fmt.Sprint(folder.ID))
 	must(t, nil, "drive", "delete", "--yes", fmt.Sprint(folder.ID))
+	deleted = true
 	if trashed(t, folder.ID) {
 		t.Error("drive delete left the folder in the trash")
 	}
