@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/bart1208/ksuite-cli/internal/address"
 )
 
 // Calendar is one calendar the token can use.
@@ -133,7 +135,7 @@ func (c *Client) Events(calendarID int64, from, to time.Time) ([]Event, error) {
 
 func (c *Client) Event(id string) (*Event, error) {
 	e := &Event{}
-	if err := c.get(c.cal()+"/event/"+id, nil, e); err != nil {
+	if err := c.get(c.cal()+"/event/"+url.PathEscape(id), nil, e); err != nil {
 		return nil, err
 	}
 	return e, nil
@@ -149,7 +151,10 @@ type NewEvent struct {
 
 // CreateEvent creates an event without attendees (invitations go through Invite).
 func (c *Client) CreateEvent(n NewEvent) (*Event, error) {
-	tz := c.AccountTimezone()
+	tz, err := c.AccountTimezone()
+	if err != nil {
+		return nil, err
+	}
 	body := map[string]any{
 		"title": n.Title, "start": n.Start.Format(WallClock), "end": n.End.Format(WallClock),
 		"description": n.Description, "freebusy": "busy", "type": "event", "calendar_id": n.CalendarID,
@@ -238,8 +243,45 @@ func (c *Client) DeleteEvent(e *Event) error {
 	return err
 }
 
-// Invite adds attendees to an event and e-mails them an invitation.
+// Notified returns everyone an invitation to emails would reach: the API notifies all attendees
+// of the event, those it already has included. The account's own addresses are left out.
+func (c *Client) Notified(e *Event, emails []string) ([]string, error) {
+	box, err := c.Mailbox()
+	if err != nil {
+		return nil, err
+	}
+	p, err := c.Profile()
+	if err != nil {
+		return nil, err
+	}
+	skip := map[string]bool{strings.ToLower(box.Email): true}
+	if p.Email != "" {
+		skip[strings.ToLower(p.Email)] = true
+	}
+	for _, alias := range box.Aliases {
+		skip[strings.ToLower(alias)] = true
+	}
+	var all []string
+	for _, a := range e.Attendees {
+		addr, _ := a["address"].(string) // "" if missing: a send_to list then refuses it
+		all = append(all, addr)
+	}
+	out := []string{}
+	for _, addr := range append(all, emails...) {
+		if key := strings.ToLower(addr); !skip[key] {
+			skip[key] = true
+			out = append(out, addr)
+		}
+	}
+	return out, nil
+}
+
+// Invite adds attendees to an event and e-mails an invitation to all of its attendees
+// (see Notified).
 func (c *Client) Invite(e *Event, emails []string) error {
+	if err := CheckAddresses(emails); err != nil {
+		return err
+	}
 	box, err := c.Mailbox()
 	if err != nil {
 		return err
@@ -267,9 +309,6 @@ func (c *Client) Invite(e *Event, emails []string) error {
 		have[strings.ToLower(box.Email)] = true
 	}
 	for _, email := range emails {
-		if !strings.Contains(email, "@") {
-			return errorf("not an e-mail address: %q", email)
-		}
 		if !have[strings.ToLower(email)] {
 			attendees = append(attendees, map[string]any{"className": "Attendee", "address": email, "name": email,
 				"organizer": false, "state": "NEEDS-ACTION"})
@@ -277,6 +316,16 @@ func (c *Client) Invite(e *Event, emails []string) error {
 		}
 	}
 	return c.UpdateEvent(e, EventChanges{Attendees: attendees}, true)
+}
+
+// CheckAddresses returns an error naming the first value that is not a single plain address.
+func CheckAddresses(emails []string) error {
+	for _, email := range emails {
+		if !address.Valid(email) {
+			return errorf("not an e-mail address: %q", email)
+		}
+	}
+	return nil
 }
 
 func orDefault(s, d string) string {

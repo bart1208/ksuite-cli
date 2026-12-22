@@ -55,10 +55,11 @@ func New(token string) *Client {
 }
 
 // Error is an API or usage error with a message meant for the user. Status is the HTTP
-// status for API errors, 0 otherwise.
+// status for API errors, 0 otherwise; Code is the API's own error code, if it sent one.
 type Error struct {
 	Msg    string
 	Status int
+	Code   string
 }
 
 func (e *Error) Error() string { return e.Msg }
@@ -117,6 +118,15 @@ func describe(body []byte) string {
 		s = s[:300] + "…"
 	}
 	return s
+}
+
+// errorCode returns the API's error code from an error body, or "".
+func errorCode(body []byte) string {
+	var env envelope
+	if json.Unmarshal(body, &env) == nil && env.Error != nil {
+		return env.Error.Code
+	}
+	return ""
 }
 
 func (c *Client) short(u string) string {
@@ -184,7 +194,7 @@ func (c *Client) send(r request) (*http.Response, error) {
 	if resp.StatusCode >= 400 {
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		resp.Body.Close()
-		return nil, &Error{Status: resp.StatusCode,
+		return nil, &Error{Status: resp.StatusCode, Code: errorCode(data),
 			Msg: fmt.Sprintf("%s %s: HTTP %d: %s", r.method, c.short(u), resp.StatusCode, describe(data))}
 	}
 	return resp, nil
@@ -265,11 +275,15 @@ func (c *Client) Profile() (*Profile, error) {
 	return c.profile, nil
 }
 
-// AccountTimezone is the timezone of the account, used for calendar wall-clock times.
-func (c *Client) AccountTimezone() string {
+// AccountTimezone is the timezone of the account, used for calendar wall-clock times. There is
+// no fallback: a guess would put events at the wrong hour without anyone noticing.
+func (c *Client) AccountTimezone() (string, error) {
 	p, err := c.Profile()
-	if err != nil || p.Preferences.Timezone.Name == "" {
-		return "UTC"
+	if err != nil {
+		return "", fmt.Errorf("cannot read the account's timezone: %w", err)
 	}
-	return p.Preferences.Timezone.Name
+	if p.Preferences.Timezone.Name == "" {
+		return "", errorf("the Infomaniak account has no timezone: set it in the profile settings of the Infomaniak Manager")
+	}
+	return p.Preferences.Timezone.Name, nil
 }

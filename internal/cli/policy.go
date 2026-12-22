@@ -81,10 +81,22 @@ func (a *App) preRun(cmd *cobra.Command, _ []string) error {
 	a.action = strings.TrimPrefix(cmd.CommandPath(), cmd.Root().Name()+" ")
 	if l > policy.Read && a.Settings.LogPath != "" {
 		if err := a.openLog(); err != nil {
-			return fmt.Errorf("action log %s: %w (fix it or remove [policy] log; nothing was changed)", a.Settings.LogPath, err)
+			return a.logError(err)
 		}
 	}
-	return a.require(l, a.action)
+	if err := a.require(l, a.action); err != nil {
+		return err
+	}
+	if a.log != nil {
+		if err := a.writeLog("started", ""); err != nil {
+			return a.logError(err)
+		}
+	}
+	return nil
+}
+
+func (a *App) logError(err error) error {
+	return fmt.Errorf("action log %s: %w (fix it or remove [policy] log; nothing was changed)", a.Settings.LogPath, err)
 }
 
 // require checks the level for an action decided inside a command (e.g. sending without a draft).
@@ -101,7 +113,7 @@ func (a *App) confirm(question string, yes bool) error {
 	if yes || !a.IsTTY() {
 		return nil
 	}
-	_, _ = io.WriteString(a.Err, cleanText(question)+" [y/N] ")
+	_, _ = io.WriteString(a.Err, cleanText(oneLine(question))+" [y/N] ")
 	answer, _ := bufio.NewReader(a.In).ReadString('\n')
 	if ans := strings.ToLower(strings.TrimSpace(answer)); ans != "y" && ans != "yes" {
 		return errDeclined
@@ -126,37 +138,47 @@ func (a *App) openLog() error {
 	return nil
 }
 
-// logEntry is one line of the action log.
+// logEntry is one line of the action log. A change that was allowed has two: "started", written
+// before anything happens, and its outcome. A "started" without an outcome means ksuite was
+// interrupted or could not write the second line: the change may have been made.
 type logEntry struct {
 	Time    string   `json:"time"`
 	Profile string   `json:"profile"`
 	Action  string   `json:"action"`
 	Args    []string `json:"args"`
 	Level   string   `json:"level"`
-	Result  string   `json:"result"` // ok, blocked, cancelled, error
+	Result  string   `json:"result"` // started, ok, blocked, cancelled, error
 	Error   string   `json:"error,omitempty"`
 }
 
-// writeLog records a change or a refusal. Reads are not logged.
-func (a *App) writeLog(args []string, err error) {
+func (a *App) writeLog(result, errText string) error {
+	line, err := json.Marshal(logEntry{Time: a.Now().Format(time.RFC3339), Profile: a.Settings.Profile, Action: a.action,
+		Args: redact(a.args), Level: a.Settings.Policy.Level.String(), Result: result, Error: errText})
+	if err != nil {
+		return err
+	}
+	_, err = a.log.Write(append(line, '\n'))
+	return err
+}
+
+// finishLog records the outcome of a change or a refusal. Reads are not logged.
+func (a *App) finishLog(err error) {
 	if a.log == nil {
 		return
 	}
 	defer func() { a.log.Close(); a.log = nil }()
-	e := logEntry{Time: a.Now().Format(time.RFC3339), Profile: a.Settings.Profile, Action: a.action, Args: redact(args),
-		Level: a.Settings.Policy.Level.String(), Result: "ok"}
+	result, errText := "ok", ""
 	switch {
 	case err == nil:
 	case policy.IsBlocked(err):
-		e.Result, e.Error = "blocked", err.Error()
+		result, errText = "blocked", err.Error()
 	case errors.Is(err, errDeclined):
-		e.Result = "cancelled"
+		result = "cancelled"
 	default:
-		e.Result, e.Error = "error", err.Error()
+		result, errText = "error", err.Error()
 	}
-	line, _ := json.Marshal(e)
-	if _, werr := a.log.Write(append(line, '\n')); werr != nil {
-		fmt.Fprintln(a.Err, "ksuite: warning: cannot write the action log:", werr)
+	if werr := a.writeLog(result, errText); werr != nil {
+		a.note("ksuite: warning: cannot write the outcome to the action log: %v", werr)
 	}
 }
 

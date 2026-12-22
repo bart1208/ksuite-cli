@@ -302,7 +302,7 @@ func TestDrive(t *testing.T) {
 		t.Fatal(err)
 	}
 	var f file
-	must(t, &f, "drive", "put", local, fmt.Sprint(folder.ID))
+	must(t, &f, "drive", "put", local, fmt.Sprint(folder.ID), "--level", "organize") // below full: checks for share links
 	if r := ks(t, "drive", "put", local, fmt.Sprint(folder.ID)); r.code == 0 {
 		t.Error("a second upload with the same name must fail without --replace")
 	}
@@ -317,7 +317,12 @@ func TestDrive(t *testing.T) {
 	must(t, &f, "drive", "rename", fmt.Sprint(f.ID), "renamed.txt")
 	var sub file
 	must(t, &sub, "drive", "mkdir", strings.TrimPrefix(base+"/"+tag+"/sub", "1/"))
-	must(t, &f, "drive", "mv", fmt.Sprint(f.ID), fmt.Sprint(sub.ID))
+	must(t, nil, "drive", "share", fmt.Sprint(folder.ID))
+	if r := ks(t, "drive", "mv", fmt.Sprint(f.ID), fmt.Sprint(sub.ID), "--level", "organize"); r.code != cli.ExitBlocked {
+		t.Errorf("mv below a publicly shared folder must need level full: exit %d %s", r.code, r.err)
+	}
+	must(t, nil, "drive", "unshare", fmt.Sprint(folder.ID))
+	must(t, &f, "drive", "mv", fmt.Sprint(f.ID), fmt.Sprint(sub.ID), "--level", "organize")
 	if !strings.HasSuffix(f.Path, "/sub/renamed.txt") {
 		t.Errorf("after mv: %q", f.Path)
 	}

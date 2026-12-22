@@ -9,7 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -105,8 +107,14 @@ func Load(path, profile string) (*Settings, error) {
 	case err == nil:
 		// The file decides the permission level and may run a command (token_command): another
 		// user who can write it can act as you. ssh refuses such files for the same reason.
-		if info, err := os.Stat(path); err == nil && runtime.GOOS != "windows" && info.Mode().Perm()&0o002 != 0 {
-			return nil, fmt.Errorf("%s is writable by every user on this machine: chmod 600 it", path)
+		if info, err := os.Stat(path); err == nil && runtime.GOOS != "windows" {
+			if info.Mode().Perm()&0o002 != 0 {
+				return nil, fmt.Errorf("%s is writable by every user on this machine: chmod 600 it", path)
+			}
+			// Only a warning: on systems with one group per user, files are created this way.
+			if info.Mode().Perm()&0o020 != 0 {
+				s.Warnings = append(s.Warnings, path+" sets what ksuite may do and its group can change it: chmod 600 it")
+			}
 		}
 		var f fileFormat
 		meta, err := toml.Decode(string(data), &f)
@@ -121,14 +129,28 @@ func Load(path, profile string) (*Settings, error) {
 			}
 			return nil, fmt.Errorf("%s: unknown setting %q", path, key)
 		}
+		// The default account is the top of the file. A section with its name would be ignored,
+		// and with it the level or send_to it states.
+		if _, ok := f.Profiles[DefaultProfile]; ok {
+			return nil, fmt.Errorf("%s: [profiles.%s] is not used: the default account's settings go at the top of the file", path, DefaultProfile)
+		}
 		s.Loaded = true
-		acc, where := f.account, path
+		acc, where, section := f.account, path, []string{"policy"}
 		if profile != DefaultProfile {
 			p, ok := f.Profiles[profile]
 			if !ok {
 				return nil, fmt.Errorf("%s: no profile %q (profiles: %s)", path, profile, profileNames(f.Profiles))
 			}
-			acc, where = p, path+" [profiles."+profile+"]"
+			acc, where, section = p, path+" [profiles."+profile+"]", []string{"profiles", profile, "policy"}
+		}
+		// An empty value reads like a restriction but would mean "no restriction".
+		defined := func(key string) bool { return meta.IsDefined(append(slices.Clone(section), key)...) }
+		if defined("send_to") && len(acc.Policy.SendTo) == 0 {
+			return nil, fmt.Errorf("%s: [policy] send_to is empty: list the allowed recipients, or remove it to allow "+
+				"everyone; to forbid sending use level = \"organize\" or lower", where)
+		}
+		if defined("level") && acc.Policy.Level == "" {
+			return nil, fmt.Errorf("%s: [policy] level is empty: use one of %s", where, strings.Join(policy.Names(), ", "))
 		}
 		if err := s.apply(acc, where); err != nil {
 			return nil, err
@@ -136,6 +158,11 @@ func Load(path, profile string) (*Settings, error) {
 	case errors.Is(err, os.ErrNotExist):
 		if profile != DefaultProfile {
 			return nil, fmt.Errorf("profile %q: %s does not exist", profile, path)
+		}
+		// Without a file the defaults apply (level send, any recipient). That is right for a first
+		// run, not when a file was asked for by name and its policy would be silently dropped.
+		if os.Getenv("KSUITE_CONFIG") == path {
+			return nil, fmt.Errorf("KSUITE_CONFIG: %s does not exist", path)
 		}
 	default:
 		return nil, fmt.Errorf("cannot read %s: %w", path, err)
@@ -148,6 +175,10 @@ func Load(path, profile string) (*Settings, error) {
 			s.DriveID = v
 		}
 	}
+	// The id becomes part of request URLs, where "99/trash/15?" would turn one request into another.
+	if s.DriveID != "" && !reDriveID.MatchString(s.DriveID) {
+		return nil, fmt.Errorf("bad kDrive id %q (drive_id or KSUITE_DRIVE_ID): it is a number", s.DriveID)
+	}
 	if v := os.Getenv("KSUITE_TZ"); v != "" {
 		s.Timezone = v
 	}
@@ -158,6 +189,8 @@ func Load(path, profile string) (*Settings, error) {
 	}
 	return s, nil
 }
+
+var reDriveID = regexp.MustCompile(`^[0-9]+$`)
 
 func (s *Settings) apply(acc account, where string) error {
 	s.TokenCommand, s.Token, s.Mailbox, s.Timezone = acc.TokenCommand, acc.Token, acc.Mailbox, acc.Timezone

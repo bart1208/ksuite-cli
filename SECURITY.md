@@ -16,13 +16,16 @@ send, delete and share. Its protections are meant for a program you **run** but 
 - the permission level, the `send_to` allowlist and the confirmation prompt are enforced by the
   binary before any request is made;
 - what other people choose is treated as hostile: mail subjects, bodies and display names are shown
-  without terminal control characters, and a downloaded attachment or file never leaves the
+  without terminal control or invisible characters and cannot add lines to a list or a
+  confirmation, and a downloaded attachment or file never leaves the
   target directory, never becomes a hidden file and never replaces an existing file unless you
   pass `--force`;
 - the token is never printed or logged; the action log hides `--password` values.
 
 They are **not** a boundary against a program that can edit your config file, read your token or
-call the API directly: such a program already has your account. The real limits are the
+call the API directly: such a program already has your account. Nor are they one against a
+program that can change the environment `ksuite` runs in: it can unset `KSUITE_LEVEL`, choose
+another profile or point `KSUITE_CONFIG` at another file. The real limits are the
 token's scopes, which you choose in the Infomaniak manager, and who can read your config file.
 `token_command` runs a shell command from that file, so keep it private (`ksuite` warns when it
 is readable by others, and refuses a config file every user can write).

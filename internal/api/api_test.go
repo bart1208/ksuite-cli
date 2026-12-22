@@ -179,8 +179,15 @@ func TestParseRecipients(t *testing.T) {
 	if err != nil || len(rs) != 2 || rs[1].Name != "Ann Lee" || rs[1].Email != "ann@y.ch" {
 		t.Fatalf("got %+v, %v", rs, err)
 	}
-	if _, err := ParseRecipients("not-an-address"); err == nil {
-		t.Fatal("expected an error")
+	rs, err = ParseRecipients(`"Lee, \"Ann\"" <ann@y.ch>, Bob (work) <bob@y.ch>`)
+	if err != nil || len(rs) != 2 || rs[0].Name != `Lee, "Ann"` || rs[0].Email != "ann@y.ch" || rs[1].Name != "Bob (work)" {
+		t.Fatalf("got %+v, %v", rs, err)
+	}
+	for _, bad := range []string{"not-an-address", "a@x.ch;b@x.ch", "a@x.ch b@x.ch", "Lee, Ann <ann@y.ch>",
+		`"Ann <ann@y.ch>`, "Ann <a@x.ch;b@x.ch>", "<a@x.ch>b@y.ch"} {
+		if rs, err := ParseRecipients(bad); err == nil {
+			t.Errorf("%q: expected an error, got %+v", bad, rs)
+		}
 	}
 }
 

@@ -203,8 +203,9 @@ func TestActionLog(t *testing.T) {
 		}
 		entries = append(entries, e)
 	}
-	if len(entries) != 2 || entries[0].Action != "mail trash" || entries[0].Result != "ok" ||
-		entries[1].Action != "drive share" || entries[1].Result != "blocked" {
+	if len(entries) != 3 || entries[0].Action != "mail trash" || entries[0].Result != "started" ||
+		entries[1].Action != "mail trash" || entries[1].Result != "ok" ||
+		entries[2].Action != "drive share" || entries[2].Result != "blocked" {
 		t.Fatalf("entries %+v", entries)
 	}
 	if info, _ := os.Stat(h.settings.LogPath); runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {

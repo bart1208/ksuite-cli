@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -50,6 +51,7 @@ type App struct {
 	levelFlag string
 	profile   string
 	action    string
+	args      []string // as given on the command line, for the action log
 	log       *os.File
 	client    *api.Client
 }
@@ -96,24 +98,33 @@ func (a *App) Client() (*api.Client, error) {
 // emit prints data as JSON with --json, otherwise calls text.
 func (a *App) emit(data any, text func()) error {
 	if a.jsonOut {
-		enc := json.NewEncoder(a.Out)
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
 		enc.SetIndent("", "  ")
 		enc.SetEscapeHTML(false)
-		return enc.Encode(data)
+		if err := enc.Encode(data); err != nil {
+			return err
+		}
+		_, err := a.Out.Write(escapeInvisible(buf.Bytes()))
+		return err
 	}
 	text()
 	return nil
 }
 
-// printf writes text output. Every value shown passes through cleanText: much of it was
-// written by other people (see cleanText).
+// printf writes text output. Every value shown passes through cleanText and stays on its line:
+// much of it was written by other people (see cleanText and oneLine). Only the format can
+// break lines; text that has lines of its own goes through printText.
 func (a *App) printf(format string, args ...any) {
-	_, _ = io.WriteString(a.Out, cleanText(fmt.Sprintf(format, args...)))
+	_, _ = io.WriteString(a.Out, cleanText(fmt.Sprintf(format, lineArgs(args)...)))
 }
+
+// printText writes text with its line breaks, such as a mail body.
+func (a *App) printText(s string) { _, _ = io.WriteString(a.Out, cleanText(s)+"\n") }
 
 // note goes to stderr so --json output stays clean.
 func (a *App) note(format string, args ...any) {
-	_, _ = io.WriteString(a.Err, cleanText(fmt.Sprintf(format, args...))+"\n")
+	_, _ = io.WriteString(a.Err, cleanText(fmt.Sprintf(format, lineArgs(args)...))+"\n")
 }
 
 // Root builds the command tree.
@@ -147,8 +158,9 @@ func Execute(version string) int {
 func Run(a *App, version string, args []string) int {
 	root := Root(a, version)
 	root.SetArgs(args)
+	a.args = args
 	_, err := root.ExecuteC()
-	a.writeLog(args, err)
+	a.finishLog(err)
 	switch {
 	case err == nil:
 		return 0
@@ -180,9 +192,13 @@ func whoamiCmd(a *App) *cobra.Command {
 				return err
 			}
 			out := map[string]any{
-				"account": p.DisplayName, "mailbox": box.Email, "aliases": box.Aliases,
-				"account_timezone": c.AccountTimezone(), "config": a.Settings.Path, "profile": a.Settings.Profile,
+				"account": p.DisplayName, "mailbox": box.Email, "aliases": box.Aliases, "config": a.Settings.Path, "profile": a.Settings.Profile,
 				"level": a.Settings.Policy.Level.String(), "level_from": a.Settings.Policy.Source,
+			}
+			if tz, err := c.AccountTimezone(); err == nil {
+				out["account_timezone"] = tz
+			} else {
+				a.note("ksuite: warning: %v", err)
 			}
 			if len(a.Settings.Policy.SendTo) > 0 {
 				out["send_to"] = a.Settings.Policy.SendTo

@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"path"
 	"strings"
+
+	"github.com/bart1208/ksuite-cli/internal/address"
 )
 
 // Level is a permission level. Each level allows everything the previous one does.
@@ -109,11 +111,16 @@ func (p *Policy) Lower(name, source string) error {
 }
 
 // CheckRecipients returns a *Blocked error naming the first address SendTo does not allow.
+// With SendTo set, anything that is not exactly one plain address is refused too: a pattern such
+// as "*@example.ch" would otherwise match a whole list that ends in an allowed address.
 func (p Policy) CheckRecipients(action string, addresses []string) error {
 	if len(p.SendTo) == 0 {
 		return nil
 	}
 	for _, a := range addresses {
+		if !address.Valid(strings.TrimSpace(a)) {
+			return &Blocked{Action: action, Reason: fmt.Sprintf("to %q: send_to is set and this is not a single plain address", a)}
+		}
 		if !p.allowed(a) {
 			return &Blocked{Action: action, Reason: fmt.Sprintf("to %s: not in send_to (%s)", a, strings.Join(p.SendTo, ", "))}
 		}
@@ -121,14 +128,14 @@ func (p Policy) CheckRecipients(action string, addresses []string) error {
 	return nil
 }
 
-func (p Policy) allowed(address string) bool {
-	address = strings.ToLower(strings.TrimSpace(address))
+func (p Policy) allowed(addr string) bool {
+	addr = strings.ToLower(strings.TrimSpace(addr))
 	for _, pattern := range p.SendTo {
 		pattern = strings.ToLower(strings.TrimSpace(pattern))
 		if strings.HasPrefix(pattern, "@") {
 			pattern = "*" + pattern
 		}
-		if ok, err := path.Match(pattern, address); err == nil && ok {
+		if ok, err := path.Match(pattern, addr); err == nil && ok {
 			return true
 		}
 	}

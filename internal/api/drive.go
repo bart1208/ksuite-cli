@@ -351,6 +351,40 @@ func (c *Client) Link(f *File) (*ShareLink, error) {
 	return link, err
 }
 
+// PublicFolder returns the folder whose share link makes dir public: dir itself or the nearest
+// folder above it. It returns nil if there is none.
+func (c *Client) PublicFolder(dir *File) (*File, error) {
+	for f, depth := dir, 0; f.ID != RootID; depth++ {
+		if depth > 100 {
+			return nil, errorf("folder %d is nested too deeply to check for share links", dir.ID)
+		}
+		link, err := c.Link(f)
+		var apiErr *Error
+		switch {
+		case errors.As(err, &apiErr) && f.ParentID == RootID && apiErr.Code == "permission_denied":
+			// Top-level folders (Private) cannot be shared: this is how the API says so.
+		case err != nil:
+			return nil, err
+		case link.Public():
+			return f, nil
+		}
+		if f.ParentID == 0 {
+			return nil, errorf("kDrive did not say which folder holds %d", f.ID)
+		}
+		if f.ParentID == RootID {
+			return nil, nil
+		}
+		if f, err = c.File(f.ParentID); err != nil {
+			return nil, err
+		}
+	}
+	return nil, nil
+}
+
+// Public reports whether the link opens the file to people who had no access. A link with right
+// "inherit" works only for those who already do.
+func (l *ShareLink) Public() bool { return l != nil && l.Right != "inherit" }
+
 // RemoveLink deletes the share link of a file, so the URL stops working.
 func (c *Client) RemoveLink(f *File) error {
 	base, err := c.drv(2)

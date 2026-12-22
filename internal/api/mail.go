@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/bart1208/ksuite-cli/internal/address"
 )
 
 // Mailbox is one mailbox the token can use.
@@ -290,7 +292,7 @@ func (c *Client) Messages(folderID string, o ListOptions) ([]Message, error) {
 			Messages []Message `json:"messages"`
 		} `json:"threads"`
 	}
-	if err := c.get(base+"/folder/"+folderID+"/message", q, &data); err != nil {
+	if err := c.get(base+"/folder/"+url.PathEscape(folderID)+"/message", q, &data); err != nil {
 		return nil, err
 	}
 	var out []Message
@@ -315,7 +317,7 @@ func (c *Client) ReadMessage(id string) (*Message, error) {
 	}
 	m := &Message{}
 	q := url.Values{"prefered_format": {"html"}, "with": {"auto_uncrypt"}}
-	if err := c.get(base+"/folder/"+folder+"/message/"+uid, q, m); err != nil {
+	if err := c.get(base+"/folder/"+url.PathEscape(folder)+"/message/"+url.PathEscape(uid), q, m); err != nil {
 		return nil, err
 	}
 	return m, nil
@@ -331,7 +333,7 @@ func (c *Client) DownloadAttachment(id, attachmentID string, w io.Writer) (strin
 	if err != nil {
 		return "", err
 	}
-	h, err := c.download(base+"/folder/"+folder+"/message/"+uid+"/attachment/"+url.PathEscape(attachmentID), w)
+	h, err := c.download(base+"/folder/"+url.PathEscape(folder)+"/message/"+url.PathEscape(uid)+"/attachment/"+url.PathEscape(attachmentID), w)
 	if err != nil {
 		return "", err
 	}
@@ -409,6 +411,10 @@ type Draft struct {
 	Priority     string       `json:"priority"`
 	StUUID       *string      `json:"st_uuid"`
 	Attachments  []Attachment `json:"attachments"`
+	// Set on drafts encrypted in the webmail. Every save and send replaces the whole draft, so
+	// leaving them out would send a message in clear that its author had encrypted.
+	Encrypted          bool    `json:"encrypted"`
+	EncryptionPassword *string `json:"encryption_password"`
 
 	newAttachments []string // uploaded attachment uuids, not yet saved
 }
@@ -460,7 +466,7 @@ func (c *Client) payload(d *Draft, uuid, action string) (map[string]any, error) 
 		"references": str(d.References), "in_reply_to": d.InReplyTo, "in_reply_to_uid": d.InReplyToUID,
 		"forwarded_uid": d.ForwardedUID, "attachments": attachments, "identity_id": d.IdentityID,
 		"ack_request": d.AckRequest, "st_uuid": d.StUUID, "uid": nil, "resource": resource,
-		"priority": priority, "encrypted": false, "encryption_password": "", "event_poll_uuid": nil,
+		"priority": priority, "encrypted": d.Encrypted, "encryption_password": str(d.EncryptionPassword), "event_poll_uuid": nil,
 		"action": action, "delay": 0,
 	}, nil
 }
@@ -477,7 +483,7 @@ func (c *Client) Draft(ref string) (*Draft, error) {
 			return nil, err
 		}
 		var m Message
-		if err := c.get(base+"/folder/"+folder+"/message/"+uid, nil, &m); err != nil {
+		if err := c.get(base+"/folder/"+url.PathEscape(folder)+"/message/"+url.PathEscape(uid), nil, &m); err != nil {
 			return nil, err
 		}
 		if m.DraftResource == "" {
@@ -486,7 +492,7 @@ func (c *Client) Draft(ref string) (*Draft, error) {
 		ref = m.DraftResource[strings.LastIndex(m.DraftResource, "/")+1:]
 	}
 	d := &Draft{}
-	if err := c.get(base+"/draft/"+ref, nil, d); err != nil {
+	if err := c.get(base+"/draft/"+url.PathEscape(ref), nil, d); err != nil {
 		return nil, err
 	}
 	if d.UUID == "" {
@@ -557,7 +563,7 @@ func (c *Client) SaveDraft(d *Draft) (*Draft, error) {
 	if d.UUID == "" {
 		_, err = c.call(request{method: http.MethodPost, url: base + "/draft", body: p}, &res)
 	} else {
-		_, err = c.call(request{method: http.MethodPut, url: base + "/draft/" + d.UUID, body: p}, &res)
+		_, err = c.call(request{method: http.MethodPut, url: base + "/draft/" + url.PathEscape(d.UUID), body: p}, &res)
 		res.UUID = d.UUID
 	}
 	if err != nil {
@@ -580,7 +586,7 @@ func (c *Client) SendDraft(d *Draft) error {
 	if err != nil {
 		return err
 	}
-	_, err = c.call(request{method: http.MethodPut, url: base + "/draft/" + d.UUID, body: p}, nil)
+	_, err = c.call(request{method: http.MethodPut, url: base + "/draft/" + url.PathEscape(d.UUID), body: p}, nil)
 	return err
 }
 
@@ -590,7 +596,7 @@ func (c *Client) DeleteDraft(uuid string) error {
 	if err != nil {
 		return err
 	}
-	_, err = c.call(request{method: http.MethodDelete, url: base + "/draft/" + uuid}, nil)
+	_, err = c.call(request{method: http.MethodDelete, url: base + "/draft/" + url.PathEscape(uuid)}, nil)
 	return err
 }
 
@@ -638,25 +644,61 @@ func contains(list []string, s string) bool {
 	return false
 }
 
-// ParseRecipients parses "a@x.ch, Name <b@y.ch>".
+var reNamed = regexp.MustCompile(`^(.*)<([^<>]+)>$`)
+
+// ParseRecipients parses "a@x.ch, Name <b@y.ch>, \"Lee, Ann\" <c@z.ch>".
 func ParseRecipients(s string) ([]Recipient, error) {
+	parts, err := splitRecipients(s)
+	if err != nil {
+		return nil, err
+	}
 	var out []Recipient
-	re := regexp.MustCompile(`^(.*)<([^>]+)>$`)
-	for _, part := range strings.Split(s, ",") {
+	for _, part := range parts {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			continue
 		}
 		r := Recipient{Email: part}
-		if m := re.FindStringSubmatch(part); m != nil {
-			r = Recipient{Name: strings.Trim(strings.TrimSpace(m[1]), `"`), Email: strings.TrimSpace(m[2])}
+		if m := reNamed.FindStringSubmatch(part); m != nil {
+			r = Recipient{Name: unquote(strings.TrimSpace(m[1])), Email: strings.TrimSpace(m[2])}
 		}
-		if !strings.Contains(r.Email, "@") {
-			return nil, errorf("not an e-mail address: %q", r.Email)
+		if !address.Valid(r.Email) {
+			return nil, errorf("not an e-mail address: %q (separate several with commas; quote a name that contains one)", r.Email)
 		}
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+// splitRecipients splits on the commas outside double quotes.
+func splitRecipients(s string) ([]string, error) {
+	var parts []string
+	start, quoted, escaped := 0, false, false
+	for i, r := range s {
+		switch {
+		case escaped:
+			escaped = false
+		case quoted && r == '\\':
+			escaped = true
+		case r == '"':
+			quoted = !quoted
+		case r == ',' && !quoted:
+			parts = append(parts, s[start:i])
+			start = i + 1
+		}
+	}
+	if quoted {
+		return nil, errorf("unclosed quote in %q", s)
+	}
+	return append(parts, s[start:]), nil
+}
+
+// unquote removes the quotes around a display name and the backslashes inside them.
+func unquote(name string) string {
+	if len(name) < 2 || name[0] != '"' || name[len(name)-1] != '"' {
+		return name
+	}
+	return strings.NewReplacer(`\\`, `\`, `\"`, `"`).Replace(name[1 : len(name)-1])
 }
 
 // --- permanent deletion (policy level full) --------------------------------

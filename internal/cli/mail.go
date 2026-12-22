@@ -254,10 +254,10 @@ func readCmd(a *App) *cobra.Command {
 				}
 				if headers {
 					for k, v := range m.Headers {
-						a.printf("  %s: %v\n", k, v)
+						a.printf("  %s: %s\n", k, fmt.Sprint(v))
 					}
 				}
-				a.printf("\n%s\n", strings.TrimSpace(body))
+				a.printText("\n" + strings.TrimSpace(body))
 			})
 		},
 	}
@@ -411,12 +411,13 @@ type draftView struct {
 	Subject     string   `json:"subject"`
 	InReplyTo   string   `json:"in_reply_to,omitempty"`
 	Attachments []string `json:"attachments"`
+	Encrypted   bool     `json:"encrypted,omitempty"`
 	Body        string   `json:"body"`
 }
 
 func viewOf(d *api.Draft) draftView {
 	v := draftView{Draft: d.UUID, To: people(d.To), Cc: people(d.Cc), Bcc: people(d.Bcc), Subject: d.Subject,
-		Body: HTMLToText(d.Body), Attachments: []string{}}
+		Body: HTMLToText(d.Body), Attachments: []string{}, Encrypted: d.Encrypted}
 	if d.InReplyTo != nil {
 		v.InReplyTo = *d.InReplyTo
 	}
@@ -438,7 +439,10 @@ func (a *App) showDraft(d *api.Draft) error {
 		for _, name := range v.Attachments {
 			a.printf("%-12s %s\n", "Attachment", name)
 		}
-		a.printf("\n%s\n", v.Body)
+		if v.Encrypted {
+			a.printf("%-12s %s\n", "Encrypted", "yes")
+		}
+		a.printText("\n" + v.Body)
 	})
 }
 
@@ -688,6 +692,9 @@ in one step, which needs level full. On a terminal it asks for confirmation unle
 			}
 			if v.Bcc != "" {
 				line += ", bcc " + v.Bcc
+			}
+			if v.Encrypted {
+				line += " (encrypted)"
 			}
 			a.note("%s", line)
 			if err := a.confirm("Send it?", yes); err != nil {

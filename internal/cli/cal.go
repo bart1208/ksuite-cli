@@ -200,7 +200,7 @@ func calShowCmd(a *App) *cobra.Command {
 			return a.emit(r, func() {
 				a.printEvent(r)
 				if r.Description != "" {
-					a.printf("%s\n", r.Description)
+					a.printText(r.Description)
 				}
 				if r.RRule != "" {
 					a.printf("repeats: %s\n", r.RRule)
@@ -355,21 +355,37 @@ func calDeleteCmd(a *App) *cobra.Command {
 }
 
 func calInviteCmd(a *App) *cobra.Command {
-	return &cobra.Command{
+	var yes bool
+	cmd := &cobra.Command{
 		Use:   "invite ID EMAIL...",
-		Short: "Add attendees and e-mail them an invitation",
-		Long: `Add attendees and e-mail them an invitation. This sends mail: it needs level send, and
-[policy] send_to applies to the attendees.`,
+		Short: "Add attendees and e-mail an invitation to every attendee",
+		Long: `Add attendees and e-mail an invitation. Infomaniak notifies every attendee of the event,
+those it already had included. This sends mail: it needs level send, [policy] send_to applies
+to all of them, and on a terminal it asks for confirmation unless --yes.`,
 		Args: cobra.MinimumNArgs(2),
 		RunE: func(_ *cobra.Command, args []string) error {
+			if err := a.Settings.Policy.CheckRecipients("`cal invite`", args[1:]); err != nil {
+				return err
+			}
+			if err := api.CheckAddresses(args[1:]); err != nil {
+				return err
+			}
 			c, e, err := a.event(args[0])
 			if err != nil {
 				return err
 			}
-			if err := a.Settings.Policy.CheckRecipients("`cal invite`", args[1:]); err != nil {
+			notified, err := c.Notified(e, args[1:])
+			if err != nil {
 				return err
 			}
-			a.note("inviting %s to %q", strings.Join(args[1:], ", "), e.Title)
+			if err := a.Settings.Policy.CheckRecipients("`cal invite` (it notifies every attendee of the event)", notified); err != nil {
+				return err
+			}
+			a.note("inviting %s to %q; e-mail goes to every attendee: %s", strings.Join(args[1:], ", "), e.Title,
+				strings.Join(notified, ", "))
+			if err := a.confirm("Send it?", yes); err != nil {
+				return err
+			}
 			if err := c.Invite(e, args[1:]); err != nil {
 				return err
 			}
@@ -380,4 +396,6 @@ func calInviteCmd(a *App) *cobra.Command {
 			return a.emit(r, func() { a.printf("invited; attendees: %s\n", strings.Join(r.Attendees, ", ")) })
 		},
 	}
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask on a terminal")
+	return cmd
 }

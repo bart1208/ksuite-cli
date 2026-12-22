@@ -261,6 +261,14 @@ func putCmd(a *App) *cobra.Command {
 			if name == "" {
 				name = filepath.Base(args[0])
 			}
+			if err := a.checkNotPublic(c, d, "drive put"); err != nil {
+				return err
+			}
+			if replace {
+				if err := a.checkReplaced(c, d, name); err != nil {
+					return err
+				}
+			}
 			f, err := c.Upload(d.ID, name, fh, info.Size(), replace)
 			if err != nil {
 				return err
@@ -272,6 +280,46 @@ func putCmd(a *App) *cobra.Command {
 	cmd.Flags().StringVar(&name, "name", "", "name on kDrive (default: the local name)")
 	cmd.Flags().BoolVar(&replace, "replace", false, "store a new version of a same-named file instead of failing")
 	return cmd
+}
+
+// checkNotPublic refuses, below level full, to put something in a folder that a share link opens
+// to anyone: that publishes it, which is what drive share needs level full for.
+func (a *App) checkNotPublic(c *api.Client, dir *api.File, action string) error {
+	if a.Settings.Policy.Level >= policy.Full {
+		return nil
+	}
+	shared, err := c.PublicFolder(dir)
+	if err != nil {
+		return fmt.Errorf("cannot tell whether %s is public, nothing was changed: %w", dir.Name, err)
+	}
+	if shared == nil {
+		return nil
+	}
+	return a.require(policy.Full, fmt.Sprintf("%s into %s, public through the share link of %s,", action, dir.Name, shared.Name))
+}
+
+// checkReplaced does the same for a new version of a file that has a share link of its own.
+func (a *App) checkReplaced(c *api.Client, dir *api.File, name string) error {
+	if a.Settings.Policy.Level >= policy.Full {
+		return nil
+	}
+	files, err := c.Children(dir.ID)
+	if err != nil {
+		return err
+	}
+	for i := range files {
+		if files[i].IsDir() || !strings.EqualFold(files[i].Name, name) {
+			continue
+		}
+		link, err := c.Link(&files[i])
+		if err != nil {
+			return fmt.Errorf("cannot tell whether %s is public, nothing was changed: %w", files[i].Name, err)
+		}
+		if link.Public() {
+			return a.require(policy.Full, "drive put --replace of "+files[i].Name+", which has a share link,")
+		}
+	}
+	return nil
 }
 
 func mkdirCmd(a *App) *cobra.Command {
@@ -314,6 +362,9 @@ func mvCmd(a *App) *cobra.Command {
 			}
 			if !d.IsDir() {
 				return errors.New(args[1] + " is not a folder")
+			}
+			if err := a.checkNotPublic(c, d, "drive mv"); err != nil {
+				return err
 			}
 			if err := c.Move(f, d.ID); err != nil {
 				return err
@@ -414,6 +465,9 @@ func restoreCmd(a *App) *cobra.Command {
 			if to != "" {
 				d, err := c.Resolve(to)
 				if err != nil {
+					return err
+				}
+				if err := a.checkNotPublic(c, d, "drive restore"); err != nil {
 					return err
 				}
 				dest = d.ID

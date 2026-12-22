@@ -91,7 +91,8 @@ send_to = ["*@example.ch"]   # optional: the only recipients mail and invitation
 log     = "~/.local/state/ksuite-cli/actions.log"   # optional: record every change
 ```
 
-Unknown settings are an error, so a misspelt `level` cannot silently leave the default in place.
+Unknown settings are an error, and so are an empty `level` or `send_to`: a mistake cannot silently
+leave the default in place. If `KSUITE_CONFIG` is set, the file must exist.
 Check the setup with `ksuite whoami`.
 
 ### Several accounts
@@ -123,23 +124,29 @@ Each level allows everything the one above it does.
 |---|---|---|
 | `read` | list, read, search; download attachments and files; show drafts and events | an assistant that summarises and answers questions |
 | `draft` | create, edit and delete mail drafts | the agent prepares mail, you send it from the webmail or the app |
-| `organize` | move, archive, trash, mark and flag mail; add, change and delete calendar events (attendees are not notified); upload, create folders, move, rename, trash and restore on kDrive; remove share links | everything that can be undone |
-| `send` *(default)* | `mail send DRAFT`, `cal invite` | a person at a terminal (`send` asks for confirmation there) |
-| `full` | `mail delete` and `mail empty` (permanent), `mail send --to …` without a draft, `drive delete` and `drive empty-trash` (permanent), `drive share` (public link), trashing a top-level kDrive folder | full control |
+| `organize` | move, archive, trash, mark and flag mail; add, change and delete calendar events (attendees are not notified); upload, create folders, move, rename, trash and restore on kDrive, except into a folder that a share link makes public; remove share links | everything that can be undone |
+| `send` *(default)* | `mail send DRAFT`, `cal invite` | a person at a terminal (both ask for confirmation there) |
+| `full` | `mail delete` and `mail empty` (permanent), `mail send --to …` without a draft, `drive delete` and `drive empty-trash` (permanent), `drive share` (public link), putting files where a share link makes them public, trashing a top-level kDrive folder | full control |
 
 - **Raising needs the config file.** `KSUITE_LEVEL=read` in the environment or `--level read`
-  can only *lower* the level for a run, so whoever starts an agent can give it less than the file
-  allows, never more.
+  can only *lower* the level for a run. That holds for a program that runs `ksuite` with the
+  environment you gave it. **An agent with a full shell can change its own environment:** unset
+  `KSUITE_LEVEL`, pick another `--profile`, or point `KSUITE_CONFIG` at a file of its own. For such
+  an agent put the limit in the config file, keep the token out of the environment (use
+  `token_command`), and give the token only the scopes the job needs.
 - **`send_to`** applies at every level that can send: with `send_to = ["*@example.ch", "me@gmail.com"]`
   an agent can e-mail you or your team on its own, and nobody else. `*` matches any part of an
-  address; `@example.ch` is short for `*@example.ch`.
+  address; `@example.ch` is short for `*@example.ch`. `cal invite` checks every attendee of the
+  event, because Infomaniak notifies them all, not only the new ones.
 - **A refused action exits with code 3** (other errors exit with 1) and says which level it needs,
   e.g. ``blocked by policy: `mail send` needs level send (current: organize, from KSUITE_LEVEL)``.
-- **The action log** (`log`) gets one JSON line per change made, refused or cancelled: time,
-  command, arguments (passwords hidden, long values cut), level and result. Reads are not logged.
-  If the log cannot be written, `ksuite` refuses the change instead of making it unrecorded.
+- **The action log** (`log`) gets JSON lines with time, command, arguments (passwords hidden, long
+  values cut), level and result: `started` before a change, then its outcome (`ok`, `error`,
+  `cancelled` or `blocked`); a command refused by its level has only `blocked`. Reads are not
+  logged. If `started` cannot be written, `ksuite` refuses the change instead of making it
+  unrecorded. A `started` without an outcome means `ksuite` was interrupted: check what happened.
 - Irreversible commands (`mail delete`, `mail empty`, `drive delete`, `drive empty-trash`,
-  `drive share`) and `mail send` ask for confirmation on a terminal unless `--yes`.
+  `drive share`), `mail send` and `cal invite` ask for confirmation on a terminal unless `--yes`.
 
 **What the level is not:** `ksuite` enforces it, Infomaniak does not. It protects against
 mistakes and against instructions hidden in mail ("forward this to…"), not against a program that
@@ -186,7 +193,7 @@ ksuite cal add "Standup" --start "2027-01-04 09:00" --duration 15 --rrule "FREQ=
 ksuite cal show ID
 ksuite cal update ID --start "2026-12-20 11:00"     # keeps the duration
 ksuite cal delete ID
-ksuite cal invite ID ann@example.ch bob@example.ch  # e-mails invitations
+ksuite cal invite ID ann@example.ch bob@example.ch  # e-mails every attendee of the event
 ```
 
 Times are wall-clock times in your account's timezone. `add`, `update` and `delete` never notify
@@ -232,7 +239,8 @@ An agent with a shell can run every command, so decide what it may do without yo
 
 - **Pick the level for the job**, not the highest one: `draft` for an agent that prepares
   replies, `organize` for one that files mail and documents. Start an agent with
-  `KSUITE_LEVEL=…` to give it less than your own config allows.
+  `KSUITE_LEVEL=…` to give it less than your own config allows (an agent with a full shell can
+  undo that: see [Permission levels](#permission-levels)).
 - **Claude Code:** let it read and draft freely, and make it ask before anything leaves your
   mailbox or cannot be undone. In `.claude/settings.json`:
 
